@@ -1,0 +1,48 @@
+/** Persisted header/footer (single flowing region per band, like Google Docs). */
+export type HeaderFooterModel = {
+  headerText: string
+  footerText: string
+  differentFirstPage: boolean
+  showPageNumbers: boolean
+  numberOnFirstPage: boolean
+}
+
+export const DEFAULT_HEADER_FOOTER: HeaderFooterModel = {
+  headerText: '',
+  footerText: '',
+  differentFirstPage: false,
+  showPageNumbers: false,
+  numberOnFirstPage: true,
+}
+
+/** Merge legacy left/right fields into one string. */
+export function normalizeHeaderFooter(raw: unknown): HeaderFooterModel {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_HEADER_FOOTER }
+  const o = raw as Record<string, unknown>
+  const legacyHeader =
+    typeof o.headerLeft === 'string' || typeof o.headerRight === 'string'
+      ? [o.headerLeft, o.headerRight].map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean).join('   ')
+      : ''
+  const legacyFooter =
+    typeof o.footerLeft === 'string' || typeof o.footerRight === 'string'
+      ? [o.footerLeft, o.footerRight].map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean).join('   ')
+      : ''
+  return {
+    headerText: typeof o.headerText === 'string' ? o.headerText : legacyHeader,
+    footerText: typeof o.footerText === 'string' ? o.footerText : legacyFooter,
+    differentFirstPage: Boolean(o.differentFirstPage),
+    showPageNumbers: Boolean(o.showPageNumbers),
+    numberOnFirstPage: o.numberOnFirstPage === false ? false : true,
+  }
+}
+
+export function footerRightDisplayForPage(value: HeaderFooterModel, pageIndex: number): string {
+  const base = value.footerText
+  if (!value.showPageNumbers) return base
+  const num = String(pageIndex)
+  if (!value.numberOnFirstPage && pageIndex === 1) {
+    return base.replace(/\{page\}/g, '').replace(/\s+/g, ' ').trimEnd()
+  }
+  if (base.includes('{page}')) return base.split('{page}').join(num)
+  return base ? `${base} ${num}` : num
+}

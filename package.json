@@ -1,0 +1,10 @@
+{
+  "name": "document-editor-ai",
+  "private": true,
+  "scripts": {
+    "dev": "npm run dev --prefix my-project",
+    "build": "npm run build --prefix my-project",
+    "lint": "npm run lint --prefix my-project",
+    "preview": "npm run preview --prefix my-project"
+  }
+}
