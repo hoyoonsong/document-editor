@@ -1416,21 +1416,16 @@
 }
 
 /*
- * DocxEditorApp: upload/save strip full width; tabs + editor share one row beneath it.
- * (Grid + display:contents cannot split @eigenpal/docx-js-editor — its root has one wrapper.)
+ * DocxEditorApp: upload/save strip full width; DocxEditor fills the row below.
+ * Sections / document tabs mount inside the editor grey area (editorLeftPanel).
  */
 .docx-workspace--integrated {
-  --docx-tabs-col: 292px;
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-}
-
-.docx-workspace--integrated.docx-workspace--tabs-collapsed {
-  --docx-tabs-col: 52px;
 }
 
 .docx-app-toolbar--full {
@@ -1441,22 +1436,9 @@
 .docx-editor-body {
   flex: 1;
   display: flex;
-  flex-direction: row;
-  min-height: 0;
-  min-width: 0;
-}
-
-.docx-tabs-slot {
-  width: var(--docx-tabs-col);
-  flex-shrink: 0;
-  display: flex;
   flex-direction: column;
-  align-items: stretch;
-  min-width: 0;
   min-height: 0;
-  overflow: hidden;
-  background: #f8f9fa;
-  border-right: 1px solid #e8eaed;
+  min-width: 0;
 }
 
 .docx-editor-column {
@@ -1616,6 +1598,11 @@
   color: #1967d2;
 }
 
+/* Sections sidebar inside DocxEditor grey area — stretch with panel, scroll outline */
+.docx-editor-left-panel .docs-tab-sidebar {
+  flex: 1;
+  min-height: 0;
+}
 
 .docs-tab-sidebar {
   width: 280px;
@@ -2660,7 +2647,7 @@
   .docs-comment-threads,
   .docx-app-toolbar,
   .docx-app-toolbar--full,
-  .docx-tabs-slot,
+  .docx-editor-left-panel,
   .docx-tabs-pill {
     display: none !important;
   }
@@ -2688,7 +2675,42 @@
   }
 }
 
-/* Eigenpal DocxEditor: markers use `content: attr(data-list-marker)` without a trailing "." */
-.docs-shell .prosemirror-editor .ProseMirror p.docx-list-numbered[data-list-marker]:not([data-list-marker$="."]):not([data-list-marker$=")"]):not([data-list-marker$="]"])::before {
+/*
+ * DocxEditor caret: each .layout-line has a fixed pixel height for line spacing. Chrome/Safari still
+ * sized the caret to that block. The patch adds an inner .layout-line-content (no fixed height) and
+ * drops redundant inline line-height on the row; this rule reinforces normal line metrics for both.
+ */
+.prosemirror-editor .ProseMirror .layout-line,
+.prosemirror-editor .ProseMirror .layout-line-content {
+  line-height: normal !important;
+}
+
+/*
+ * Eigenpal DocxEditor list markers:
+ * - Default react.css uses a fixed 44px wide ::before column with text-align:right.
+ *   On Windows (DirectWrite / Segoe UI), markers often render wider than on macOS;
+ *   the last glyph (the trailing ".") can clip at the box edge.
+ * - Some builds omit "." from attr(data-list-marker); append it when missing.
+ */
+.prosemirror-editor .ProseMirror .docx-list-bullet,
+.prosemirror-editor .ProseMirror .docx-list-numbered {
+  /* eigenpal default 48px assumes a 44px-wide marker; widen together so markers don't overlap text */
+  padding-left: 64px !important;
+}
+
+.prosemirror-editor .ProseMirror .docx-list-bullet:before,
+.prosemirror-editor .ProseMirror .docx-list-numbered:before,
+.prosemirror-editor .ProseMirror .docx-list-decimal:before,
+.prosemirror-editor .ProseMirror .docx-list-lower-alpha:before,
+.prosemirror-editor .ProseMirror .docx-list-lower-roman:before,
+.prosemirror-editor .ProseMirror .docx-list-upper-alpha:before,
+.prosemirror-editor .ProseMirror .docx-list-upper-roman:before {
+  width: 56px !important;
+  padding-right: 6px !important;
+  box-sizing: border-box !important;
+  overflow: visible !important;
+}
+
+.prosemirror-editor .ProseMirror .docx-list-numbered[data-list-marker]:not([data-list-marker$="."]):not([data-list-marker$=")"]):not([data-list-marker$="]"])::before {
   content: attr(data-list-marker) "." !important;
 }

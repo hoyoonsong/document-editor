@@ -327,9 +327,7 @@ export function DocxEditorApp() {
   return (
     <div className="docs-shell">
       <div className="docs-body docs-body--docx">
-        <div
-          className={`docx-workspace docx-workspace--integrated${tabsSidebarCollapsed ? ' docx-workspace--tabs-collapsed' : ''}`}
-        >
+        <div className="docx-workspace docx-workspace--integrated">
           <div className="docx-app-toolbar docx-app-toolbar--full">
             <button type="button" onClick={uploadDocx}>
               Upload .docx
@@ -343,41 +341,6 @@ export function DocxEditorApp() {
           </div>
 
           <div className="docx-editor-body">
-            <div className="docx-tabs-slot">
-              {tabsSidebarCollapsed ? (
-                <button
-                  type="button"
-                  className="docx-tabs-pill"
-                  title="Show sections"
-                  aria-label={`Show sections (${tabs.length})`}
-                  aria-expanded={false}
-                  onClick={() => setTabsSidebarCollapsed(false)}
-                >
-                  <span className="docx-tabs-pill__icon" aria-hidden>
-                    <IcDocsTab />
-                  </span>
-                  <span className="docx-tabs-pill__count">{tabs.length}</span>
-                </button>
-              ) : (
-                <DocumentTabsSidebar
-                  embedded
-                  railTitle="Sections"
-                  collapsed={false}
-                  onToggleCollapsed={() => setTabsSidebarCollapsed(true)}
-                  tabs={tabs}
-                  activeId={activeId}
-                  activeTabKey={activeId}
-                  onSelect={(id) => void selectTab(id)}
-                  onAdd={() => void addTab()}
-                  onRename={renameTab}
-                  onCloseTab={(id) => void closeTab(id)}
-                  outlineItems={outlineItems}
-                  outlineActiveParaId={outlineActiveParaId}
-                  onOutlineSelect={handleOutlineSelect}
-                />
-              )}
-            </div>
-
             <div className="docx-editor-column">
               <DocxEditor
                 key={activeId}
@@ -396,6 +359,41 @@ export function DocxEditorApp() {
                 }}
                 externalPlugins={docxExternalPlugins}
                 style={{ flex: 1, minHeight: 0, width: '100%' }}
+                editorLeftPanel={
+                  tabsSidebarCollapsed ? (
+                    <button
+                      type="button"
+                      className="docx-tabs-pill"
+                      title="Show sections"
+                      aria-label={`Show sections (${tabs.length})`}
+                      aria-expanded={false}
+                      onClick={() => setTabsSidebarCollapsed(false)}
+                    >
+                      <span className="docx-tabs-pill__icon" aria-hidden>
+                        <IcDocsTab />
+                      </span>
+                      <span className="docx-tabs-pill__count">{tabs.length}</span>
+                    </button>
+                  ) : (
+                    <DocumentTabsSidebar
+                      embedded
+                      railTitle="Sections"
+                      collapsed={false}
+                      onToggleCollapsed={() => setTabsSidebarCollapsed(true)}
+                      tabs={tabs}
+                      activeId={activeId}
+                      activeTabKey={activeId}
+                      onSelect={(id) => void selectTab(id)}
+                      onAdd={() => void addTab()}
+                      onRename={renameTab}
+                      onCloseTab={(id) => void closeTab(id)}
+                      outlineItems={outlineItems}
+                      outlineActiveParaId={outlineActiveParaId}
+                      onOutlineSelect={handleOutlineSelect}
+                    />
+                  )
+                }
+                editorLeftPanelReservePx={tabsSidebarCollapsed ? 52 : 292}
               />
             </div>
           </div>

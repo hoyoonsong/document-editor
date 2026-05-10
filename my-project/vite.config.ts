@@ -5,20 +5,31 @@ import react from '@vitejs/plugin-react'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
+const reactRoot = path.resolve(__dirname, 'node_modules/react')
+const reactDomRoot = path.resolve(__dirname, 'node_modules/react-dom')
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
-  /** Patched package via patch-package; prebundled deps cache ignores those edits unless excluded. */
+  /**
+   * Linked `file:../docx-editor-main/packages/react` can resolve a second React (monorepo / bun).
+   * Radix then hits `useMemo` on null — force one copy from this app.
+   */
   optimizeDeps: {
-    /** Must stay excluded: prebundle ignores patch-package edits (see chunk-FZNJWWSM). */
     exclude: ['@eigenpal/docx-js-editor'],
+    include: ['react', 'react-dom', 'react/jsx-runtime'],
   },
   resolve: {
+    dedupe: ['react', 'react-dom'],
     alias: {
-      /** Package exports block deep imports; alias for docx-js-editor command bundle (lists). */
+      react: reactRoot,
+      'react-dom': reactDomRoot,
+      'react/jsx-runtime': path.join(reactRoot, 'jsx-runtime.js'),
+      'react/jsx-dev-runtime': path.join(reactRoot, 'jsx-dev-runtime.js'),
+      /** Deep path varies per tsup build; `k` = command registry with getCommands(). */
       'docx-editor-commands': path.resolve(
         __dirname,
-        'node_modules/@eigenpal/docx-js-editor/dist/chunk-FZNJWWSM.mjs',
+        'node_modules/@eigenpal/docx-js-editor/dist/chunk-XZ47O2SD.mjs',
       ),
     },
   },
