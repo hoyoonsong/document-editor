@@ -114,6 +114,7 @@ function renderParagraph(
       className={`report-doc-paragraph${
         para.pageBreakBefore ? ' report-doc-paragraph--page-break' : ''
       }`}
+      data-report-para-id={para.paraId}
       style={paragraphStyle}
     >
       {marker ? (

@@ -3192,6 +3192,28 @@
   padding: 8px 0 40px;
 }
 
+.report-document-layout {
+  display: grid;
+  grid-template-columns: 292px minmax(720px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.report-document-sidebar {
+  position: sticky;
+  top: 16px;
+  height: calc(100vh - 32px);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid #e8eaed;
+  border-radius: 12px;
+  background: #f8f9fa;
+}
+
+.report-document-preview {
+  min-width: 0;
+}
+
 .report-tab-strip {
   display: flex;
   gap: 8px;

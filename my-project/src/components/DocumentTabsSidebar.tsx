@@ -35,6 +35,8 @@ type Props = {
   railTitle?: string;
   /** When false, hide the add-tab control (e.g. cloud single-tab workspace). */
   showAddTab?: boolean;
+  /** Read-only consumers like the AI report can show tabs/outline without menus. */
+  canEditTabs?: boolean;
 };
 
 export function DocumentTabsSidebar({
@@ -53,6 +55,7 @@ export function DocumentTabsSidebar({
   embedded = false,
   railTitle = "Document tabs",
   showAddTab = true,
+  canEditTabs = true,
 }: Props) {
   const railAriaLabel = `${railTitle} and outline`;
   const [menuForId, setMenuForId] = useState<string | null>(null);
@@ -137,6 +140,7 @@ export function DocumentTabsSidebar({
                 className="docs-tab-sidebar__tab"
                 onClick={() => onSelect(tab.id)}
                 onDoubleClick={() => {
+                  if (!canEditTabs) return;
                   const next = window.prompt("Rename tab", tab.label);
                   if (next?.trim()) onRename(tab.id, next.trim());
                 }}
@@ -146,58 +150,60 @@ export function DocumentTabsSidebar({
                 </span>
                 <span className="docs-tab-sidebar__label">{tab.label}</span>
               </button>
-              <div
-                className="docs-tab-sidebar__menu-wrap"
-                ref={menuForId === tab.id ? menuRef : undefined}
-              >
-                <button
-                  type="button"
-                  className="docs-tab-sidebar__more"
-                  title="Tab options"
-                  aria-label={`Options for ${tab.label}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuForId((id) => (id === tab.id ? null : tab.id));
-                  }}
+              {canEditTabs ? (
+                <div
+                  className="docs-tab-sidebar__menu-wrap"
+                  ref={menuForId === tab.id ? menuRef : undefined}
                 >
-                  <IcMoreVert />
-                </button>
-                {menuForId === tab.id && (
-                  <div className="docs-tab-sidebar__menu" role="menu">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="docs-tab-sidebar__menu-item"
-                      onClick={() => {
-                        setMenuForId(null);
-                        const next = window.prompt("Rename tab", tab.label);
-                        if (next?.trim()) onRename(tab.id, next.trim());
-                      }}
-                    >
-                      Rename
-                    </button>
-                    {tabs.length > 1 ? (
+                  <button
+                    type="button"
+                    className="docs-tab-sidebar__more"
+                    title="Tab options"
+                    aria-label={`Options for ${tab.label}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuForId((id) => (id === tab.id ? null : tab.id));
+                    }}
+                  >
+                    <IcMoreVert />
+                  </button>
+                  {menuForId === tab.id && (
+                    <div className="docs-tab-sidebar__menu" role="menu">
                       <button
                         type="button"
                         role="menuitem"
-                        className="docs-tab-sidebar__menu-item docs-tab-sidebar__menu-item--danger"
+                        className="docs-tab-sidebar__menu-item"
                         onClick={() => {
                           setMenuForId(null);
-                          if (
-                            window.confirm(
-                              `Remove “${tab.label}” from this document?`,
-                            )
-                          )
-                            onCloseTab(tab.id);
+                          const next = window.prompt("Rename tab", tab.label);
+                          if (next?.trim()) onRename(tab.id, next.trim());
                         }}
                       >
-                        Remove tab
+                        Rename
                       </button>
-                    ) : null}
-                  </div>
-                )}
-              </div>
+                      {tabs.length > 1 ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="docs-tab-sidebar__menu-item docs-tab-sidebar__menu-item--danger"
+                          onClick={() => {
+                            setMenuForId(null);
+                            if (
+                              window.confirm(
+                                `Remove “${tab.label}” from this document?`,
+                              )
+                            )
+                              onCloseTab(tab.id);
+                          }}
+                        >
+                          Remove tab
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              ) : null}
             </div>
 
             {tab.id === activeId ? (

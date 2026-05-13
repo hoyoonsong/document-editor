@@ -67,7 +67,10 @@ function capPayload(
     session_id: p.session_id,
     seq: p.seq,
     steps_json: null,
-    meta: { ...(typeof p.meta === 'object' && p.meta ? p.meta : {}), truncated: true },
+    meta: {
+      ...(typeof p.meta === 'object' && p.meta ? p.meta : {}),
+      stepsTruncated: true,
+    },
   }
 }
 

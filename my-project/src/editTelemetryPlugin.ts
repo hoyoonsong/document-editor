@@ -67,7 +67,7 @@ function isRecentInternalPaste(documentId: string | null, plainText: string): bo
   }
 }
 
-function extractInsertedTextPreview(tr: Transaction, maxLen = 480): string | null {
+function extractInsertedText(tr: Transaction): string | null {
   const chunks: string[] = []
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i]
@@ -80,7 +80,7 @@ function extractInsertedTextPreview(tr: Transaction, maxLen = 480): string | nul
   }
   const s = chunks.join('\n').trim()
   if (!s) return null
-  return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s
+  return s
 }
 
 function isExternalPasteWindow(flags: ClipboardFlags): boolean {
@@ -107,7 +107,7 @@ export function createEditTelemetryPlugin(opts: {
     const uid = opts.getUserId()
     if (!docId || !uid) return
 
-    const insertedTextPreview = extractInsertedTextPreview(tr)
+    const insertedText = extractInsertedText(tr)
 
     const stepsJson =
       tr.steps.length > 0 ? tr.steps.map((s) => s.toJSON()) : null
@@ -123,7 +123,9 @@ export function createEditTelemetryPlugin(opts: {
         meta: {
           stepCount: tr.steps.length,
           docChanged: tr.docChanged,
-          insertedTextPreview: insertedTextPreview ?? undefined,
+          // Despite the historical name, this is intentionally the full text.
+          // The report needs exact paste evidence to highlight the whole range.
+          insertedTextPreview: insertedText ?? undefined,
         },
       },
     ])

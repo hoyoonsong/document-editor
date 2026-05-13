@@ -14,6 +14,7 @@ export type ReportTextPiece = {
 }
 
 export type ReportParagraph = {
+  paraId?: string
   pieces: ReportTextPiece[]
   listMarker?: string
   listLevel?: number
@@ -251,6 +252,7 @@ export function extractReportParagraphs(docBody: Json | null): ReportParagraph[]
     const b = block as {
       type?: string
       content?: unknown[]
+      paraId?: string
       formatting?: Record<string, unknown>
       listRendering?: {
         marker?: string
@@ -311,6 +313,7 @@ export function extractReportParagraphs(docBody: Json | null): ReportParagraph[]
         })
       }
       out.push({
+        paraId: typeof b.paraId === 'string' ? b.paraId : undefined,
         pieces,
         listMarker,
         listLevel,

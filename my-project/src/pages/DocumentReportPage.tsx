@@ -2,6 +2,9 @@ import { Link, useParams } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { ReportDocumentBody } from "../components/ReportDocumentBody";
+import { DocumentTabsSidebar, type DocTab } from "../components/DocumentTabsSidebar";
+import { buildOutline } from "../docxOutline";
+import { documentFromSyncedBodyJson } from "../documentBodySync";
 import type { Json } from "../types/database";
 
 type FlaggedRow = {
@@ -12,7 +15,7 @@ type FlaggedRow = {
 };
 
 type ReportWorkspace = {
-  tabs: { id: string; label: string }[];
+  tabs: DocTab[];
   tabBodies: Record<string, Json | null>;
 };
 
@@ -21,14 +24,14 @@ function parseReportWorkspace(json: Json | null): ReportWorkspace | null {
   const o = json as Record<string, unknown>;
   if (o.v !== 1 || !Array.isArray(o.tabs)) return null;
   const tabs = o.tabs
-    .map((tab): { id: string; label: string } | null => {
+    .map((tab): DocTab | null => {
       if (!tab || typeof tab !== "object") return null;
       const r = tab as Record<string, unknown>;
       return typeof r.id === "string" && typeof r.label === "string"
         ? { id: r.id, label: r.label }
         : null;
     })
-    .filter((tab): tab is { id: string; label: string } => tab != null);
+    .filter((tab): tab is DocTab => tab != null);
   if (tabs.length === 0) return null;
   const tabBodies =
     o.tabBodies && typeof o.tabBodies === "object" && !Array.isArray(o.tabBodies)
@@ -43,9 +46,7 @@ export function DocumentReportPage() {
   const [recentFlagged, setRecentFlagged] = useState<FlaggedRow[]>([]);
   const [docTitle, setDocTitle] = useState("");
   const [docBodyJson, setDocBodyJson] = useState<Json | null>(null);
-  const [reportTabs, setReportTabs] = useState<{ id: string; label: string }[]>(
-    [],
-  );
+  const [reportTabs, setReportTabs] = useState<DocTab[]>([]);
   const [reportTabBodies, setReportTabBodies] = useState<
     Record<string, Json | null>
   >({});
@@ -182,6 +183,24 @@ export function DocumentReportPage() {
     reportTabs.length,
   ]);
 
+  const reportTabsForSidebar = useMemo<DocTab[]>(() => {
+    if (reportTabs.length > 0) return reportTabs;
+    return bodyJsonForPreview ? [{ id: "body", label: "Tab 1" }] : [];
+  }, [bodyJsonForPreview, reportTabs]);
+
+  const activeSidebarTabId =
+    activeReportTabId ?? reportTabsForSidebar[0]?.id ?? "body";
+
+  const activeOutlineItems = useMemo(() => {
+    const doc = documentFromSyncedBodyJson(bodyJsonForPreview);
+    return buildOutline(doc);
+  }, [bodyJsonForPreview]);
+
+  const handleOutlineSelect = useCallback((paraId: string) => {
+    const el = document.querySelector(`[data-report-para-id="${paraId}"]`);
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, []);
+
   return (
     <div className="report-page">
       <header className="report-header">
@@ -210,33 +229,40 @@ export function DocumentReportPage() {
       </header>
 
       <section className="report-document-section">
-        {reportTabs.length > 1 ? (
-          <div className="report-tab-strip" role="tablist" aria-label="Report tabs">
-            {reportTabs.map((tab, index) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={tab.id === activeReportTabId}
-                className={`report-tab-strip__tab${
-                  tab.id === activeReportTabId ? " is-active" : ""
-                }`}
-                onClick={() => setActiveReportTabId(tab.id)}
-              >
-                {tab.label.trim() || `Tab ${index + 1}`}
-              </button>
-            ))}
+        <div className="report-document-layout">
+          {reportTabsForSidebar.length > 0 ? (
+            <div className="report-document-sidebar">
+              <DocumentTabsSidebar
+                embedded
+                railTitle="Sections"
+                collapsed={false}
+                showAddTab={false}
+                canEditTabs={false}
+                onToggleCollapsed={() => {}}
+                tabs={reportTabsForSidebar}
+                activeId={activeSidebarTabId}
+                activeTabKey={activeSidebarTabId}
+                onSelect={(id) => setActiveReportTabId(id)}
+                onAdd={() => {}}
+                onRename={() => {}}
+                onCloseTab={() => {}}
+                outlineItems={activeOutlineItems}
+                onOutlineSelect={handleOutlineSelect}
+              />
+            </div>
+          ) : null}
+          <div className="report-document-preview">
+            <p className="report-legend">
+              <span className="report-legend__paste">Highlighted red</span> marks
+              external pasted text. Unhighlighted text was typed or copied within
+              the document.
+            </p>
+            <ReportDocumentBody
+              docBodyJson={bodyJsonForPreview}
+              recentFlagged={recentFlagged}
+            />
           </div>
-        ) : null}
-        <p className="report-legend">
-          <span className="report-legend__paste">Highlighted red</span> marks
-          external pasted text. Unhighlighted text was typed or copied within
-          the document.
-        </p>
-        <ReportDocumentBody
-          docBodyJson={bodyJsonForPreview}
-          recentFlagged={recentFlagged}
-        />
+        </div>
       </section>
     </div>
   );
