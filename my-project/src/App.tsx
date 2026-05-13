@@ -1,8 +1,58 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import './App.css'
-import { DocxEditorApp } from './DocxEditorApp'
+import { AuthProvider } from './auth/AuthProvider'
+import { ProtectedRoute } from './components/ProtectedRoute'
+import { LanderPage } from './pages/LanderPage'
+import { LoginPage } from './pages/LoginPage'
+import { DocxEditorPage } from './pages/DocxEditorPage'
+import { DocumentReportPage } from './pages/DocumentReportPage'
+import { AdminPage } from './pages/AdminPage'
+import { SettingsIntegrationsPage } from './pages/SettingsIntegrationsPage'
 
 function App() {
-  return <DocxEditorApp />
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <Routes>
+          <Route path="/" element={<LanderPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route
+            path="/document/:documentId"
+            element={
+              <ProtectedRoute>
+                <DocxEditorPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/document/:documentId/report"
+            element={
+              <ProtectedRoute>
+                <DocumentReportPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/settings/integrations"
+            element={
+              <ProtectedRoute>
+                <SettingsIntegrationsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute adminOnly>
+                <AdminPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </AuthProvider>
+    </BrowserRouter>
+  )
 }
 
 export default App

@@ -3648,9 +3648,16 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
 
         const buffer = await agentRef.current.toBuffer(selectiveOptions);
 
-        // Clear change tracker after successful save
-        if (view) {
-          view.dispatch(clearTrackedChanges(view.state));
+        // Clear change tracker on the *current* editor view only. The `view` captured
+        // above may have been destroyed during async toBuffer (e.g. React remount);
+        // dispatching on a destroyed EditorView throws (docView is null → matchesNode).
+        const liveView = pagedEditorRef.current?.getView();
+        if (liveView && !liveView.isDestroyed) {
+          try {
+            liveView.dispatch(clearTrackedChanges(liveView.state));
+          } catch {
+            // Buffer is already valid; PM may be mid-teardown.
+          }
         }
 
         onSave?.(buffer);
@@ -4894,6 +4901,20 @@ body { background: white; }
           setExpandedSidebarItem(null);
         }}
       />
+      <ToolbarButton
+        onClick={() => handleHeaderFooterDoubleClick('header', scrollPageInfo.currentPage)}
+        title="Edit header"
+        ariaLabel="Edit header"
+      >
+        <MaterialSymbol name="vertical_align_top" size={20} />
+      </ToolbarButton>
+      <ToolbarButton
+        onClick={() => handleHeaderFooterDoubleClick('footer', scrollPageInfo.currentPage)}
+        title="Edit footer"
+        ariaLabel="Edit footer"
+      >
+        <MaterialSymbol name="vertical_align_bottom" size={20} />
+      </ToolbarButton>
       {/* Resolved comments use margin markers instead of toolbar toggle */}
       <ToolbarSeparator />
       <EditingModeDropdown

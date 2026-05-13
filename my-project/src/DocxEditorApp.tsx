@@ -5,17 +5,91 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   DocxEditor,
   type DocxEditorRef,
   createEmptyDocument,
   type Document,
+  type Comment,
 } from '@eigenpal/docx-js-editor'
 import '@eigenpal/docx-js-editor/styles.css'
 import { DocumentTabsSidebar, type DocTab } from './components/DocumentTabsSidebar'
 import { IcDocsTab } from './components/DocsIcons'
 import { buildOutline, type OutlineItem } from './docxOutline'
 import { createDocxSmartTypingPlugin } from './docxSmartTypingPlugin'
+import type { RealtimeChannel } from '@supabase/supabase-js'
+import { useAuth } from './auth/AuthProvider'
+import { supabase } from './lib/supabaseClient'
+import { createEditTelemetryPlugin } from './editTelemetryPlugin'
+import type { EditOperationInsert } from './editTelemetryPlugin'
+import { flushEditOperations } from './editOperationsQueue'
+import {
+  clearCloudDraft,
+  readCloudDraft,
+  writeCloudDraft,
+} from './cloudDocumentDraft'
+import {
+  snapshotDocumentBodyJson,
+  documentFromSyncedBodyJson,
+} from './documentBodySync'
+import type { Json } from './types/database'
+
+/** Realtime / REST often return `bigint` columns as string; normalize for revision compares. */
+function asRevision(v: unknown): number | null {
+  if (v == null) return null
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string') {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+/* eslint-disable react-hooks/refs -- DocxEditor / ProseMirror uses imperative refs */
+
+/**
+ * DocxEditor.save() may return null until DocumentAgent is ready. We only require
+ * `getAgent()` here: handleSave merges PM when `getDocument()` exists; with
+ * `selective: false` a missing/destroyed PM view must not block cloud checkpoints
+ * (mobile / narrow layouts often delay or remount the paginated view).
+ */
+async function saveFullDocumentWhenReady(
+  ref: DocxEditorRef,
+  maxWaitMs = 18_000,
+): Promise<ArrayBuffer | null> {
+  const stepMs = 20
+  const deadline = Date.now() + maxWaitMs
+  while (Date.now() < deadline) {
+    const agent = ref.getAgent()
+    if (agent) {
+      try {
+        const buf = await ref
+          .save({ selective: false })
+          .catch(() => null)
+        if (buf) return buf
+      } catch {
+        // PM teardown / race; retry shortly.
+      }
+    }
+    await new Promise((r) => setTimeout(r, stepMs))
+  }
+  return null
+}
+
+function hslForPeerKey(uid: string): string {
+  let h = 0
+  for (let i = 0; i < uid.length; i++) h = (h * 31 + uid.charCodeAt(i)) >>> 0
+  return `hsl(${h % 360} 72% 44%)`
+}
+
+function cloneDocumentForSeed(doc: Document): Document {
+  try {
+    return structuredClone(doc)
+  } catch {
+    return doc
+  }
+}
 
 function newTabId() {
   return typeof crypto !== 'undefined' && crypto.randomUUID
@@ -23,33 +97,1049 @@ function newTabId() {
     : `t.${Date.now()}`
 }
 
-export function DocxEditorApp() {
-  const firstIdRef = useRef<string | null>(null)
-  if (!firstIdRef.current) firstIdRef.current = newTabId()
-  const bootstrapId = firstIdRef.current
+type CloudWorkspace = {
+  v: 1
+  tabs: DocTab[]
+  activeId: string
+  tabBodies: Record<string, Json | null>
+}
+
+function parseCloudWorkspace(json: Json | null): CloudWorkspace | null {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return null
+  const o = json as Record<string, unknown>
+  if (o.v !== 1 || !Array.isArray(o.tabs)) return null
+  const tabs = o.tabs
+    .map((t): DocTab | null => {
+      if (!t || typeof t !== 'object') return null
+      const r = t as Record<string, unknown>
+      return typeof r.id === 'string' && typeof r.label === 'string'
+        ? { id: r.id, label: r.label }
+        : null
+    })
+    .filter((t): t is DocTab => t != null)
+  if (tabs.length === 0) return null
+  const rawBodies =
+    o.tabBodies && typeof o.tabBodies === 'object' && !Array.isArray(o.tabBodies)
+      ? (o.tabBodies as Record<string, Json | null>)
+      : {}
+  const activeId =
+    typeof o.activeId === 'string' && tabs.some((t) => t.id === o.activeId)
+      ? o.activeId
+      : tabs[0].id
+  return { v: 1, tabs, activeId, tabBodies: rawBodies }
+}
+
+function bodyJsonWithComments(body: Json | null, comments: Comment[]): Json | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body
+  try {
+    const cloned = JSON.parse(JSON.stringify(body)) as Record<string, unknown>
+    cloned.comments = JSON.parse(JSON.stringify(comments))
+    return cloned as Json
+  } catch {
+    return body
+  }
+}
+
+function buildCloudWorkspacePayload(
+  tabs: DocTab[],
+  activeId: string,
+  tabBodies: Record<string, Json | null>,
+): CloudWorkspace {
+  return {
+    v: 1,
+    tabs,
+    activeId,
+    // Single-tab documents already store their body in `doc_body_json`.
+    // Multi-tab documents need per-tab snapshots because `doc_body_json`
+    // can only represent one active body at a time.
+    tabBodies: tabs.length > 1 ? tabBodies : {},
+  }
+}
+
+export type DocxEditorAppProps = {
+  /** When set, enables Supabase load/autosave, telemetry, and single-tab workspace. */
+  cloudDocumentId?: string
+}
+
+export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
+  const navigate = useNavigate()
+  const { user } = useAuth()
+
+  const initialTabId = useMemo(() => newTabId(), [])
+  /** Stable per mount for same-origin BroadcastChannel (cross-tab/window dedupe). */
+  const editorSessionId = useMemo(() => newTabId(), [])
 
   const editorRef = useRef<DocxEditorRef>(null)
-  const activeIdRef = useRef(bootstrapId)
-  const tabsRef = useRef<DocTab[]>([{ id: bootstrapId, label: 'Tab 1' }])
+  const sameOriginDocChannelRef = useRef<BroadcastChannel | null>(null)
+  const saveStatusResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  )
+  const cloudWorkspaceSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  )
+  /** Bumped only on successful Storage checkpoints (touch_document_storage RPC). */
+  const storageRevisionRef = useRef(0)
+  const remoteApplyInFlightRef = useRef(false)
+  const activeIdRef = useRef(initialTabId)
+  const tabsRef = useRef<DocTab[]>([{ id: initialTabId, label: 'Tab 1' }])
 
-  const [tabs, setTabs] = useState<DocTab[]>([{ id: bootstrapId, label: 'Tab 1' }])
-  const [activeId, setActiveId] = useState(bootstrapId)
-  /** Single workspace title (shown in DocxEditor chrome); independent of section tabs. */
+  const [tabs, setTabs] = useState<DocTab[]>([
+    { id: initialTabId, label: 'Tab 1' },
+  ])
+  const [activeId, setActiveId] = useState(initialTabId)
   const [documentTitle, setDocumentTitle] = useState('Untitled document')
-  /** Snapshot per tab after first save or tab switch; omit = blank doc for that tab */
   const [tabBuffers, setTabBuffers] = useState<Record<string, ArrayBuffer>>({})
+  const [tabBodyJsons, setTabBodyJsons] = useState<Record<string, Json | null>>({})
   const [tabsSidebarCollapsed, setTabsSidebarCollapsed] = useState(false)
   const [outlineItems, setOutlineItems] = useState<OutlineItem[]>([])
   const [outlineActiveParaId, setOutlineActiveParaId] = useState<string | null>(null)
 
   const outlineItemsRef = useRef<OutlineItem[]>([])
-  outlineItemsRef.current = outlineItems
 
-  /** Last-known outline per tab so switching tabs doesn’t wipe headings until the editor catches up. */
+  const [saveStatus, setSaveStatus] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle')
+  const [checkpointError, setCheckpointError] = useState<string | null>(null)
+
+  const [cloudHydrated, setCloudHydrated] = useState(() => !cloudDocumentId)
+  /** Bump so DocxEditor remounts after cloud buffer is known (avoids PM/save desync). */
+  const [cloudEditorMountKey, setCloudEditorMountKey] = useState(0)
+  /** When there is no `.docx` in Storage, seed the editor from `documents.doc_body_json`. */
+  const [cloudSeedDocument, setCloudSeedDocument] = useState<Document | null>(null)
+
+  /** Other sessions on this document (Realtime broadcast — coarse caret / presence). */
+  const [livePresencePeers, setLivePresencePeers] = useState<
+    { src: string; uid: string; paraId: string | null; color: string; at: number }[]
+  >([])
+
   const outlineCacheRef = useRef<Record<string, OutlineItem[]>>({})
 
-  activeIdRef.current = activeId
-  tabsRef.current = tabs
+  const tabBuffersRef = useRef<Record<string, ArrayBuffer>>({})
+  const tabBodyJsonsRef = useRef<Record<string, Json | null>>({})
+  const currentCommentsRef = useRef<Comment[]>([])
+  /** Monotonic `documents.text_sync_revision` we have applied or authored. */
+  const serverBodyRevRef = useRef(0)
+  /** True after local edits until a successful `sync_document_body_json` completes. */
+  const bodyDirtyRef = useRef(false)
+  /** Skip treating the next `onChange` as a user edit (remote `loadDocument`). */
+  const ignoreEditorChangeRef = useRef(false)
+  const syncBodyInFlightRef = useRef(false)
+
+  useEffect(() => {
+    tabBuffersRef.current = tabBuffers
+  }, [tabBuffers])
+
+  useEffect(() => {
+    tabBodyJsonsRef.current = tabBodyJsons
+  }, [tabBodyJsons])
+
+  useEffect(() => {
+    serverBodyRevRef.current = 0
+    bodyDirtyRef.current = false
+    queueMicrotask(() => setLivePresencePeers([]))
+  }, [cloudDocumentId])
+
+  useEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
+
+  useEffect(() => {
+    tabsRef.current = tabs
+  }, [tabs])
+
+  useEffect(() => {
+    outlineItemsRef.current = outlineItems
+  }, [outlineItems])
+
+  const cloudMode = Boolean(cloudDocumentId && user?.id)
+
+  const mergePresencePeer = useCallback(
+    (row: { src: string; uid?: string; paraId?: string | null }) => {
+      const colorKey = row.uid ?? row.src
+      const color = hslForPeerKey(colorKey)
+      const now = Date.now()
+      setLivePresencePeers((prev) => {
+        const m = new Map(prev.map((p) => [p.src, p]))
+        const cur = m.get(row.src)
+        m.set(row.src, {
+          src: row.src,
+          uid: row.uid ?? cur?.uid ?? '',
+          paraId:
+            row.paraId !== undefined ? row.paraId : (cur?.paraId ?? null),
+          color,
+          at: now,
+        })
+        return [...m.values()].filter((p) => now - p.at < 10_000)
+      })
+    },
+    [],
+  )
+
+  const broadcastCursorHint = useCallback(() => {
+    const ch = broadcastChannelRef.current
+    if (!ch || !user?.id || document.visibilityState !== 'visible') return
+    const now = Date.now()
+    if (now - cursorBroadcastThrottleRef.current < 120) return
+    cursorBroadcastThrottleRef.current = now
+    const paraId = editorRef.current?.getSelectionInfo()?.paraId ?? null
+    void ch.send({
+      type: 'broadcast',
+      event: 'cursor_para',
+      payload: { src: editorSessionId, uid: user.id, paraId },
+    })
+  }, [user, editorSessionId])
+
+  const seqRef = useRef(0)
+  const nextSeq = useCallback(() => {
+    seqRef.current += 1
+    return seqRef.current
+  }, [])
+
+  useEffect(() => {
+    seqRef.current = 0
+  }, [cloudDocumentId])
+
+  const telemetrySessionId = useMemo(() => {
+    if (!cloudDocumentId || !user?.id) return 'offline'
+    return (
+      globalThis.crypto?.randomUUID?.() ??
+      `offline-${cloudDocumentId}-${user.id}`
+    )
+  }, [cloudDocumentId, user])
+
+  const pendingTelemetryRef = useRef<EditOperationInsert[]>([])
+
+  const flushTelemetryPending = useCallback(() => {
+    const batch = pendingTelemetryRef.current.splice(0)
+    if (batch.length === 0) return
+    void flushEditOperations(supabase, batch)
+  }, [])
+
+  const onTelemetryOps = useCallback((rows: EditOperationInsert[]) => {
+    pendingTelemetryRef.current.push(...rows)
+  }, [])
+
+  const smartTypingPlugin = useMemo(() => createDocxSmartTypingPlugin(), [])
+
+  const telemetryPlugin = useMemo(() => {
+    if (!cloudDocumentId || !user?.id) return null
+    return createEditTelemetryPlugin({
+      getDocumentId: () => cloudDocumentId,
+      getUserId: () => user.id,
+      sessionId: telemetrySessionId,
+      nextSeq,
+      onOperations: onTelemetryOps,
+    })
+  }, [
+    cloudDocumentId,
+    user,
+    telemetrySessionId,
+    nextSeq,
+    onTelemetryOps,
+  ])
+
+  const docxExternalPlugins = useMemo(() => {
+    const list = [smartTypingPlugin]
+    if (telemetryPlugin) list.push(telemetryPlugin)
+    return list
+  }, [smartTypingPlugin, telemetryPlugin])
+
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const plaintextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const broadcastChannelRef = useRef<RealtimeChannel | null>(null)
+  /** Debounce postgres `documents` UPDATE → resync (same pattern as AI report `loadReport`). */
+  const dbResyncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cursorBroadcastThrottleRef = useRef(0)
+  const didPostHydratePlaintextRef = useRef(false)
+
+  const runCloudCheckpoint = useCallback(async () => {
+    if (!cloudDocumentId || !user?.id) return
+    const ref = editorRef.current
+    if (!ref) return
+    flushTelemetryPending()
+    setCheckpointError(null)
+    setSaveStatus('saving')
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    })
+    let buf = await saveFullDocumentWhenReady(ref, 20_000)
+    if (!buf) {
+      await new Promise((r) => setTimeout(r, 220))
+      buf = await saveFullDocumentWhenReady(ref, 14_000)
+    }
+    if (!buf) {
+      const msg = 'Editor could not serialize the document yet (try again in a moment).'
+      console.error('cloud checkpoint:', msg)
+      setCheckpointError(msg)
+      setSaveStatus('error')
+      return
+    }
+    const path = `${user.id}/${cloudDocumentId}.docx`
+    const { error } = await supabase.storage.from('documents').upload(path, buf, {
+      upsert: true,
+      contentType:
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    })
+    if (error) {
+      console.warn('checkpoint upload:', error.message)
+      setCheckpointError(error.message)
+      setSaveStatus('error')
+      return
+    }
+    const comments = ref.getComments() ?? currentCommentsRef.current
+    currentCommentsRef.current = comments
+    const bodyJson = bodyJsonWithComments(
+      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ?? null) as Json | null,
+      comments,
+    )
+    if (bodyJson) {
+      tabBodyJsonsRef.current = {
+        ...tabBodyJsonsRef.current,
+        [activeIdRef.current]: bodyJson as Json,
+      }
+      setTabBodyJsons(tabBodyJsonsRef.current)
+    }
+    const { data: touchRes, error: revErr } = await supabase.rpc(
+      'touch_document_storage',
+      {
+        p_document_id: cloudDocumentId,
+        p_body: (bodyJson ?? null) as Json,
+      },
+    )
+    if (revErr) {
+      console.warn('touch_document_storage:', revErr.message)
+      setCheckpointError(revErr.message)
+      setSaveStatus('error')
+      return
+    }
+    const revPayload = touchRes as {
+      storage_revision?: unknown
+      text_sync_revision?: unknown
+    } | null
+    const storRev = asRevision(revPayload?.storage_revision)
+    const textRev = asRevision(revPayload?.text_sync_revision)
+    if (storRev != null) {
+      storageRevisionRef.current = storRev
+      const bc = broadcastChannelRef.current
+      void bc?.send({
+        type: 'broadcast',
+        event: 'storage_checkpoint',
+        payload: { storage_revision: storRev },
+      })
+    }
+    if (textRev != null) serverBodyRevRef.current = textRev
+    bodyDirtyRef.current = false
+    await supabase
+      .from('documents')
+      .update({
+        workspace_json: buildCloudWorkspacePayload(
+          tabsRef.current,
+          activeIdRef.current,
+          tabBodyJsonsRef.current,
+        ) as unknown as Json,
+      })
+      .eq('id', cloudDocumentId)
+      .eq('owner_id', user.id)
+    await clearCloudDraft(user.id, cloudDocumentId).catch(() => {})
+    setSaveStatus('saved')
+    try {
+      sameOriginDocChannelRef.current?.postMessage({
+        t: 'checkpoint',
+        sr: storRev,
+        tr: textRev,
+        src: editorSessionId,
+      })
+    } catch {
+      /* ignore */
+    }
+  }, [cloudDocumentId, user, flushTelemetryPending, editorSessionId])
+
+  const scheduleCloudCheckpoint = useCallback(() => {
+    if (!cloudDocumentId || !user?.id) return
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
+    autosaveTimerRef.current = setTimeout(() => {
+      autosaveTimerRef.current = null
+      void runCloudCheckpoint()
+    }, 5_000)
+  }, [cloudDocumentId, user, runCloudCheckpoint])
+
+  const persistLocalDraft = useCallback(async () => {
+    if (!cloudDocumentId || !user?.id) return
+    const ref = editorRef.current
+    if (!ref) return
+    try {
+      const buf = await saveFullDocumentWhenReady(ref, 15_000)
+      if (!buf) return
+      await writeCloudDraft(user.id, cloudDocumentId, buf, {
+        storageRevision: storageRevisionRef.current,
+      })
+      flushTelemetryPending()
+    } catch (e) {
+      console.error('local draft:', e)
+    }
+  }, [cloudDocumentId, user, flushTelemetryPending])
+
+  const snapshotActiveTabBodyJson = useCallback((): Json | null => {
+    const comments = editorRef.current?.getComments() ?? currentCommentsRef.current
+    currentCommentsRef.current = comments
+    const body = (snapshotDocumentBodyJson(editorRef.current?.getDocument() ?? null) ??
+      null) as Json | null
+    return bodyJsonWithComments(body, comments)
+  }, [])
+
+  const rememberActiveTabBodyJson = useCallback(() => {
+    if (!cloudMode) return null
+    const body = snapshotActiveTabBodyJson()
+    const tid = activeIdRef.current
+    tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [tid]: body }
+    setTabBodyJsons(tabBodyJsonsRef.current)
+    return body
+  }, [cloudMode, snapshotActiveTabBodyJson])
+
+  const persistCloudWorkspace = useCallback(async () => {
+    if (!cloudDocumentId || !user?.id) return
+    const activeId = activeIdRef.current
+
+    const workspace = buildCloudWorkspacePayload(
+      tabsRef.current,
+      activeId,
+      tabBodyJsonsRef.current,
+    )
+    const { error } = await supabase
+      .from('documents')
+      .update({ workspace_json: workspace as unknown as Json })
+      .eq('id', cloudDocumentId)
+      .eq('owner_id', user.id)
+    if (error) console.warn('workspace_json:', error.message)
+  }, [cloudDocumentId, user])
+
+  const scheduleCloudWorkspaceSave = useCallback(() => {
+    if (!cloudDocumentId || !user?.id) return
+    if (cloudWorkspaceSaveTimerRef.current)
+      clearTimeout(cloudWorkspaceSaveTimerRef.current)
+    cloudWorkspaceSaveTimerRef.current = window.setTimeout(() => {
+      cloudWorkspaceSaveTimerRef.current = null
+      void persistCloudWorkspace()
+    }, 500)
+  }, [cloudDocumentId, user?.id, persistCloudWorkspace])
+
+  const runDocumentBodySync = useCallback(async () => {
+    if (!cloudDocumentId || !user?.id) return
+    const ref = editorRef.current
+    if (!ref) return
+    /** Do not require a ProseMirror view — `getDocument()` is enough (matches checkpoint / AI report DB writes). */
+    const comments = ref.getComments() ?? currentCommentsRef.current
+    currentCommentsRef.current = comments
+    const body = bodyJsonWithComments(
+      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ?? null) as Json | null,
+      comments,
+    )
+    if (!body) return
+    tabBodyJsonsRef.current = {
+      ...tabBodyJsonsRef.current,
+      [activeIdRef.current]: body as Json,
+    }
+    setTabBodyJsons(tabBodyJsonsRef.current)
+    syncBodyInFlightRef.current = true
+    try {
+      const { data: rev, error } = await supabase.rpc('sync_document_body_json', {
+        p_document_id: cloudDocumentId,
+        p_body: body,
+      })
+      if (error) {
+        console.warn('sync_document_body_json:', error.message)
+        return
+      }
+      const r = asRevision(rev)
+      if (r != null) serverBodyRevRef.current = r
+      bodyDirtyRef.current = false
+      if (r != null) {
+        try {
+          sameOriginDocChannelRef.current?.postMessage({
+            t: 'body_sync',
+            tr: r,
+            body,
+            src: editorSessionId,
+          })
+        } catch {
+          /* ignore */
+        }
+      }
+    } finally {
+      syncBodyInFlightRef.current = false
+    }
+  }, [cloudDocumentId, user?.id, editorSessionId])
+
+  const loadSyncedBodyDocument = useCallback(
+    (doc: Document, textRevision: number, storageRevision?: number | null) => {
+      const tid = activeIdRef.current
+      if (tabBuffersRef.current[tid] !== undefined) {
+        setTabBuffers((prev) => {
+          const next = { ...prev }
+          delete next[tid]
+          return next
+        })
+      }
+
+      ignoreEditorChangeRef.current = true
+      bodyDirtyRef.current = false
+      const immediateDoc = cloneDocumentForSeed(doc)
+      const seedDoc = cloneDocumentForSeed(doc)
+      currentCommentsRef.current = (doc.package.document.comments ?? []) as Comment[]
+
+      // Drive the editor like the report: row JSON -> React state -> rendered editor.
+      // The imperative load gives an immediate update; the key bump guarantees the
+      // visible editor is remounted with the latest `document` prop if PM misses it.
+      editorRef.current?.loadDocument(immediateDoc)
+      setCloudSeedDocument(seedDoc)
+      setCloudEditorMountKey((k) => k + 1)
+
+      const body = bodyJsonWithComments(
+        (snapshotDocumentBodyJson(doc) ?? null) as Json | null,
+        ((doc.package.document.comments ?? []) as Comment[]),
+      )
+      if (body) {
+        tabBodyJsonsRef.current = {
+          ...tabBodyJsonsRef.current,
+          [tid]: body as Json,
+        }
+        setTabBodyJsons(tabBodyJsonsRef.current)
+      }
+
+      serverBodyRevRef.current = textRevision
+      if (storageRevision != null && storageRevision > storageRevisionRef.current) {
+        storageRevisionRef.current = storageRevision
+      }
+    },
+    [],
+  )
+
+  const applyRemoteBodyIfSteady = useCallback(
+    async (hintRev: number | null, embeddedJson: Json | null | undefined) => {
+      if (!cloudDocumentId || !user?.id) return
+
+      let tr = hintRev
+      let json = embeddedJson
+
+      if (tr == null || json === undefined) {
+        const { data, error } = await supabase
+          .from('documents')
+          .select('doc_body_json, text_sync_revision')
+          .eq('id', cloudDocumentId)
+          .eq('owner_id', user.id)
+          .maybeSingle()
+        if (error || !data) return
+        tr = asRevision(data.text_sync_revision)
+        if (tr == null) return
+        json = (data.doc_body_json ?? null) as Json | null
+      }
+
+      if (tr == null || !Number.isFinite(tr) || tr <= serverBodyRevRef.current) return
+
+      const doc = documentFromSyncedBodyJson(json as Json)
+      if (!doc) return
+      loadSyncedBodyDocument(doc, tr)
+    },
+    [cloudDocumentId, user, loadSyncedBodyDocument],
+  )
+
+  const applyDocumentRowSnapshot = useCallback(
+    (row: {
+      storage_revision?: unknown
+      text_sync_revision?: unknown
+      doc_body_json?: unknown
+    }) => {
+      const sr = asRevision(row.storage_revision)
+      const tr = asRevision(row.text_sync_revision)
+      if (tr == null || tr <= serverBodyRevRef.current) return false
+
+      const doc = documentFromSyncedBodyJson((row.doc_body_json ?? null) as Json)
+      if (!doc) return false
+      loadSyncedBodyDocument(doc, tr, sr)
+      return true
+    },
+    [loadSyncedBodyDocument],
+  )
+
+  const schedulePlaintextSync = useCallback(() => {
+    if (!cloudDocumentId || !user?.id) return
+    if (plaintextTimerRef.current) clearTimeout(plaintextTimerRef.current)
+    plaintextTimerRef.current = setTimeout(() => {
+      plaintextTimerRef.current = null
+      void runDocumentBodySync()
+    }, 280)
+  }, [cloudDocumentId, user?.id, runDocumentBodySync])
+
+  useEffect(() => {
+    didPostHydratePlaintextRef.current = false
+  }, [cloudDocumentId])
+
+  useEffect(() => {
+    if (!cloudHydrated) didPostHydratePlaintextRef.current = false
+  }, [cloudHydrated])
+
+  useEffect(() => {
+    if (!cloudHydrated || !cloudMode || !cloudDocumentId || !user?.id) return
+    if (didPostHydratePlaintextRef.current) return
+    didPostHydratePlaintextRef.current = true
+    const id = window.setTimeout(() => {
+      void runDocumentBodySync()
+    }, 450)
+    return () => clearTimeout(id)
+  }, [
+    cloudHydrated,
+    cloudMode,
+    cloudDocumentId,
+    user?.id,
+    runDocumentBodySync,
+  ])
+
+  const applyRemoteStorageBuffer = useCallback(async () => {
+    if (!cloudDocumentId || !user?.id) return
+    if (remoteApplyInFlightRef.current) return
+    remoteApplyInFlightRef.current = true
+    try {
+      const path = `${user.id}/${cloudDocumentId}.docx`
+      const { data: blob, error } = await supabase.storage
+        .from('documents')
+        .download(path)
+      if (error || !blob) return
+      const ab = await blob.arrayBuffer()
+      await writeCloudDraft(user.id, cloudDocumentId, ab, {
+        storageRevision: storageRevisionRef.current,
+      }).catch(() => {})
+      const ref = editorRef.current
+      if (ref) {
+        setCloudSeedDocument(null)
+        ignoreEditorChangeRef.current = true
+        await ref.loadDocumentBuffer(ab)
+        setCloudEditorMountKey((k) => k + 1)
+        bodyDirtyRef.current = false
+      }
+    } finally {
+      remoteApplyInFlightRef.current = false
+    }
+  }, [cloudDocumentId, user?.id])
+
+  const resyncEditorIfServerAhead = useCallback(async () => {
+    if (!cloudDocumentId || !user?.id) return
+    const { data, error } = await supabase
+      .from('documents')
+      .select('storage_revision, text_sync_revision, doc_body_json')
+      .eq('id', cloudDocumentId)
+      .eq('owner_id', user.id)
+      .maybeSingle()
+    if (error || !data) return
+    if (applyDocumentRowSnapshot(data)) return
+
+    const sr = asRevision(data.storage_revision)
+    const tr = asRevision(data.text_sync_revision)
+    const bodyJson = (data.doc_body_json ?? null) as Json | null
+    if (sr != null && sr > storageRevisionRef.current) {
+      storageRevisionRef.current = sr
+      await applyRemoteStorageBuffer()
+      if (tr != null) serverBodyRevRef.current = tr
+      return
+    }
+
+    if (tr != null && tr > serverBodyRevRef.current) {
+      await applyRemoteBodyIfSteady(tr, bodyJson ?? undefined)
+    }
+  }, [
+    cloudDocumentId,
+    user,
+    applyRemoteStorageBuffer,
+    applyRemoteBodyIfSteady,
+    applyDocumentRowSnapshot,
+  ])
+
+  const scheduleResyncFromDb = useCallback(() => {
+    if (dbResyncDebounceRef.current) clearTimeout(dbResyncDebounceRef.current)
+    dbResyncDebounceRef.current = window.setTimeout(() => {
+      dbResyncDebounceRef.current = null
+      void resyncEditorIfServerAhead()
+    }, 16)
+  }, [resyncEditorIfServerAhead])
+
+  useEffect(() => {
+    if (saveStatus !== 'saved') return
+    if (saveStatusResetTimerRef.current) clearTimeout(saveStatusResetTimerRef.current)
+    saveStatusResetTimerRef.current = window.setTimeout(() => {
+      saveStatusResetTimerRef.current = null
+      setSaveStatus('idle')
+    }, 2200)
+    return () => {
+      if (saveStatusResetTimerRef.current) {
+        clearTimeout(saveStatusResetTimerRef.current)
+        saveStatusResetTimerRef.current = null
+      }
+    }
+  }, [saveStatus])
+
+  /** Same-origin: other tabs/windows get checkpoint immediately (no Realtime round-trip). */
+  useEffect(() => {
+    if (
+      typeof BroadcastChannel === 'undefined' ||
+      !cloudDocumentId ||
+      !cloudHydrated ||
+      !cloudMode
+    ) {
+      sameOriginDocChannelRef.current?.close()
+      sameOriginDocChannelRef.current = null
+      return
+    }
+    const bc = new BroadcastChannel(`doc-editor:${cloudDocumentId}`)
+    sameOriginDocChannelRef.current = bc
+    bc.onmessage = (ev: MessageEvent) => {
+      const data = ev.data as {
+        t?: string
+        src?: string
+        tr?: unknown
+        body?: Json
+      } | null
+      if (!data || data.src === editorSessionId) return
+      if (data.t === 'body_sync') {
+        void applyRemoteBodyIfSteady(asRevision(data.tr), data.body ?? null)
+        return
+      }
+      if (data.t !== 'checkpoint') return
+      void scheduleResyncFromDb()
+    }
+    return () => {
+      if (sameOriginDocChannelRef.current === bc) {
+        bc.close()
+        sameOriginDocChannelRef.current = null
+      }
+    }
+  }, [
+    cloudDocumentId,
+    cloudHydrated,
+    cloudMode,
+    editorSessionId,
+    applyRemoteBodyIfSteady,
+    scheduleResyncFromDb,
+  ])
+
+  useEffect(() => {
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
+      if (plaintextTimerRef.current) clearTimeout(plaintextTimerRef.current)
+      if (cloudWorkspaceSaveTimerRef.current)
+        clearTimeout(cloudWorkspaceSaveTimerRef.current)
+      const pending = pendingTelemetryRef.current
+      pendingTelemetryRef.current = []
+      if (pending.length > 0) void flushEditOperations(supabase, pending)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!cloudDocumentId || !user?.id) return
+    const id = window.setInterval(() => flushTelemetryPending(), 45_000)
+    return () => clearInterval(id)
+  }, [cloudDocumentId, user?.id, flushTelemetryPending])
+
+  /* eslint-disable react-hooks/set-state-in-effect -- cloud gate must reset when document id / auth changes */
+  useEffect(() => {
+    if (!cloudDocumentId) {
+      setCloudHydrated(true)
+      return
+    }
+    if (!user?.id) return
+
+    setCloudHydrated(false)
+    setTabBuffers({})
+    setTabBodyJsons({})
+    setCloudSeedDocument(null)
+
+    let cancelled = false
+    void (async () => {
+      try {
+        const { data: row, error } = await supabase
+          .from('documents')
+          .select(
+            'id,title,owner_id,updated_at,storage_revision,text_sync_revision,doc_body_json,workspace_json',
+          )
+          .eq('id', cloudDocumentId)
+          .maybeSingle()
+
+        if (cancelled) return
+        if (error || !row || row.owner_id !== user.id) {
+          navigate('/', { replace: true })
+          return
+        }
+        storageRevisionRef.current = asRevision(row.storage_revision) ?? 0
+        serverBodyRevRef.current =
+          asRevision(
+            (row as { text_sync_revision?: unknown }).text_sync_revision,
+          ) ?? 0
+        bodyDirtyRef.current = false
+        setDocumentTitle(row.title)
+
+        const serverRev = asRevision(row.storage_revision) ?? 0
+
+        let draft: Awaited<ReturnType<typeof readCloudDraft>> = null
+        try {
+          draft = await readCloudDraft(user.id, cloudDocumentId)
+        } catch (e) {
+          console.warn('readCloudDraft:', e)
+        }
+
+        const path = `${user.id}/${cloudDocumentId}.docx`
+        const { data: blob, error: dlErr } = await supabase.storage
+          .from('documents')
+          .download(path)
+
+        if (cancelled) return
+
+        let storageBuf: ArrayBuffer | null = null
+        if (!dlErr && blob) storageBuf = await blob.arrayBuffer()
+
+        const workspace = parseCloudWorkspace(
+          (row as { workspace_json?: Json | null }).workspace_json ?? null,
+        )
+        if (workspace) {
+          tabsRef.current = workspace.tabs
+          activeIdRef.current = workspace.activeId
+          tabBodyJsonsRef.current = workspace.tabBodies
+          setTabs(workspace.tabs)
+          setActiveId(workspace.activeId)
+          setTabBodyJsons(workspace.tabBodies)
+        }
+
+        const tid = workspace?.activeId ?? activeIdRef.current
+        const bodyJson =
+          workspace?.tabBodies?.[tid] ??
+          (row as { doc_body_json: Json | null }).doc_body_json
+        const jsonDoc = documentFromSyncedBodyJson(bodyJson)
+
+        /** Prefer DB JSON (matches AI report); else Storage `.docx`; else IDB draft. */
+        if (jsonDoc) {
+          currentCommentsRef.current = (jsonDoc.package.document.comments ?? []) as Comment[]
+          tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [tid]: bodyJson }
+          setTabBodyJsons(tabBodyJsonsRef.current)
+          setTabBuffers((prev) => {
+            if (prev[tid] === undefined) return prev
+            const next = { ...prev }
+            delete next[tid]
+            return next
+          })
+          setCloudSeedDocument(jsonDoc)
+        } else {
+          let chosen: ArrayBuffer | null = null
+          if (storageBuf) chosen = storageBuf
+          else if (draft) chosen = draft.buffer
+
+          if (chosen) {
+            setTabBuffers((prev) => ({ ...prev, [tid]: chosen }))
+            await writeCloudDraft(user.id, cloudDocumentId, chosen, {
+              storageRevision: serverRev,
+            }).catch(() => {})
+            setCloudSeedDocument(null)
+          } else {
+            setCloudSeedDocument(null)
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setCloudEditorMountKey((k) => k + 1)
+          setCloudHydrated(true)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [cloudDocumentId, user, navigate])
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  useEffect(() => {
+    if (!cloudDocumentId || !user?.id || !cloudHydrated) return
+    const t = window.setTimeout(() => {
+      void (async () => {
+        const { error } = await supabase
+          .from('documents')
+          .update({ title: documentTitle })
+          .eq('id', cloudDocumentId)
+          .eq('owner_id', user.id)
+        if (error) {
+          console.warn('save title:', error.message)
+          setCheckpointError(error.message)
+          setSaveStatus('error')
+        } else {
+          setCheckpointError(null)
+          setSaveStatus('saved')
+        }
+      })()
+    }, 700)
+    return () => clearTimeout(t)
+  }, [documentTitle, cloudDocumentId, user, cloudHydrated])
+
+  useEffect(() => {
+    if (!cloudHydrated || !cloudMode) return
+    const t = window.setTimeout(() => void runCloudCheckpoint(), 90)
+    return () => clearTimeout(t)
+  }, [cloudHydrated, cloudMode, runCloudCheckpoint])
+
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState !== 'hidden') return
+      flushTelemetryPending()
+      if (cloudMode) {
+        rememberActiveTabBodyJson()
+        void persistCloudWorkspace()
+        void persistLocalDraft()
+        void runCloudCheckpoint()
+      }
+    }
+    const onPageHide = () => {
+      flushTelemetryPending()
+      if (cloudMode) {
+        rememberActiveTabBodyJson()
+        void persistCloudWorkspace()
+        void persistLocalDraft()
+        void runCloudCheckpoint()
+      }
+    }
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+  }, [
+    cloudMode,
+    runCloudCheckpoint,
+    persistLocalDraft,
+    persistCloudWorkspace,
+    rememberActiveTabBodyJson,
+    flushTelemetryPending,
+  ])
+
+  useEffect(() => {
+    if (!cloudMode || !cloudHydrated || !cloudDocumentId || !user?.id) return
+
+    let presenceInterval: ReturnType<typeof setInterval> | null = null
+
+    const ch = supabase
+      .channel(`doc-collab:${cloudDocumentId}`, {
+        config: { broadcast: { ack: false } },
+      })
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'documents',
+          filter: `id=eq.${cloudDocumentId}`,
+        },
+        ({ new: row }: { new?: Record<string, unknown> }) => {
+          if (row && applyDocumentRowSnapshot(row)) return
+          void scheduleResyncFromDb()
+        },
+      )
+      .on(
+        'broadcast',
+        { event: 'storage_checkpoint' },
+        () => {
+          void scheduleResyncFromDb()
+        },
+      )
+      .on(
+        'broadcast',
+        { event: 'presence_ping' },
+        ({ payload }: { payload?: { src?: string; uid?: string } }) => {
+          const p = payload
+          if (!p?.src || p.src === editorSessionId) return
+          mergePresencePeer({ src: p.src, uid: p.uid, paraId: undefined })
+        },
+      )
+      .on(
+        'broadcast',
+        { event: 'cursor_para' },
+        ({
+          payload,
+        }: {
+          payload?: { src?: string; uid?: string; paraId?: string | null }
+        }) => {
+          const p = payload
+          if (!p?.src || p.src === editorSessionId) return
+          mergePresencePeer({
+            src: p.src,
+            uid: p.uid,
+            paraId: p.paraId ?? null,
+          })
+        },
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          broadcastChannelRef.current = ch
+          void ch.send({
+            type: 'broadcast',
+            event: 'presence_ping',
+            payload: { src: editorSessionId, uid: user.id },
+          })
+          presenceInterval = window.setInterval(() => {
+            void ch.send({
+              type: 'broadcast',
+              event: 'presence_ping',
+              payload: { src: editorSessionId, uid: user.id },
+            })
+            const now = Date.now()
+            setLivePresencePeers((prev) =>
+              prev.filter((row) => now - row.at < 10_000),
+            )
+          }, 2_000)
+        }
+        if (status === 'CHANNEL_ERROR')
+          console.warn('doc collab realtime channel error')
+      })
+
+    return () => {
+      if (presenceInterval) clearInterval(presenceInterval)
+      if (dbResyncDebounceRef.current) {
+        clearTimeout(dbResyncDebounceRef.current)
+        dbResyncDebounceRef.current = null
+      }
+      broadcastChannelRef.current = null
+      void supabase.removeChannel(ch)
+    }
+  }, [
+    cloudMode,
+    cloudHydrated,
+    cloudDocumentId,
+    user?.id,
+    scheduleResyncFromDb,
+    applyDocumentRowSnapshot,
+    mergePresencePeer,
+    editorSessionId,
+  ])
+
+  /** Cross-window / missed Realtime: refetch on focus/visibility plus a slow safety net. */
+  useEffect(() => {
+    if (!cloudMode || !cloudHydrated || !cloudDocumentId || !user?.id) return
+    const tick = () => {
+      if (document.visibilityState === 'visible') void resyncEditorIfServerAhead()
+    }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      void resyncEditorIfServerAhead()
+    }
+    const onFocus = () => void resyncEditorIfServerAhead()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onFocus)
+    const id = window.setInterval(tick, 60_000)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onFocus)
+      clearInterval(id)
+    }
+  }, [
+    cloudMode,
+    cloudHydrated,
+    cloudDocumentId,
+    user?.id,
+    resyncEditorIfServerAhead,
+  ])
 
   useEffect(() => {
     document.title = documentTitle
@@ -71,7 +1161,9 @@ export function DocxEditorApp() {
     )
   }, [])
 
-  const outlineRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const outlineRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  )
 
   const cancelOutlineRefresh = useCallback(() => {
     if (outlineRefreshTimerRef.current) {
@@ -99,7 +1191,6 @@ export function DocxEditorApp() {
 
   useEffect(() => () => cancelOutlineRefresh(), [cancelOutlineRefresh])
 
-  /** After tab swap, sync outline once the DocxEditor instance exposes a document model. */
   useEffect(() => {
     let cancelled = false
     let attempts = 0
@@ -132,24 +1223,78 @@ export function DocxEditorApp() {
     const ref = editorRef.current
     const id = activeIdRef.current
     if (!ref) return
-    const buf = await ref.save()
+    const buf = await saveFullDocumentWhenReady(ref)
     if (buf) {
       setTabBuffers((prev) => ({ ...prev, [id]: buf }))
     }
   }, [])
 
+  const handleEditorChange = useCallback(
+    (doc: Document) => {
+      if (ignoreEditorChangeRef.current) {
+        ignoreEditorChangeRef.current = false
+        return
+      }
+      if (cloudMode) bodyDirtyRef.current = true
+      scheduleOutlineRefresh(doc)
+      if (cloudMode) {
+        const body = snapshotDocumentBodyJson(doc)
+        if (body) {
+          tabBodyJsonsRef.current = {
+            ...tabBodyJsonsRef.current,
+            [activeIdRef.current]: body as Json,
+          }
+          setTabBodyJsons(tabBodyJsonsRef.current)
+        }
+        scheduleCloudWorkspaceSave()
+        schedulePlaintextSync()
+      }
+      scheduleCloudCheckpoint()
+    },
+    [
+      scheduleOutlineRefresh,
+      scheduleCloudCheckpoint,
+      schedulePlaintextSync,
+      scheduleCloudWorkspaceSave,
+      cloudMode,
+    ],
+  )
+
+  const handleCommentsChange = useCallback((comments: Comment[]) => {
+    currentCommentsRef.current = comments
+    const body = snapshotActiveTabBodyJson()
+    if (body) {
+      tabBodyJsonsRef.current = {
+        ...tabBodyJsonsRef.current,
+        [activeIdRef.current]: body,
+      }
+      setTabBodyJsons(tabBodyJsonsRef.current)
+    }
+    if (!cloudMode) return
+    scheduleCloudCheckpoint()
+    scheduleCloudWorkspaceSave()
+  }, [
+    cloudMode,
+    snapshotActiveTabBodyJson,
+    scheduleCloudCheckpoint,
+    scheduleCloudWorkspaceSave,
+  ])
+
   const saveDocx = useCallback(async () => {
     const ref = editorRef.current
     const id = activeIdRef.current
     if (!ref) return
-    const buf = await ref.save()
+    const buf = await saveFullDocumentWhenReady(ref)
     if (!buf) return
     setTabBuffers((prev) => ({ ...prev, [id]: buf }))
     const blob = new Blob([buf], {
       type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     })
-    const safe = documentTitle.replace(/[/\\?%*:|"<>]/g, '-').trim() || 'Untitled document'
-    const filename = safe.toLowerCase().endsWith('.docx') ? safe : `${safe}.docx`
+    const safe =
+      documentTitle.replace(/[/\\?%*:|"<>]/g, '-').trim() || 'Untitled document'
+    const filename = safe.toLowerCase().endsWith('.docx')
+      ? safe
+      : `${safe}.docx`
     const a = document.createElement('a')
     const url = URL.createObjectURL(blob)
     a.href = url
@@ -167,51 +1312,95 @@ export function DocxEditorApp() {
       const file = input.files?.[0]
       if (!file || !editorRef.current) return
       await editorRef.current.loadDocumentBuffer(await file.arrayBuffer())
-      const stem = file.name.replace(/\.docx$/i, '').trim() || 'Untitled document'
+      const stem =
+        file.name.replace(/\.docx$/i, '').trim() || 'Untitled document'
       const aid = activeIdRef.current
       setDocumentTitle(stem)
-      const buf = await editorRef.current.save()
+      const buf = await saveFullDocumentWhenReady(editorRef.current)
       if (buf) setTabBuffers((prev) => ({ ...prev, [aid]: buf }))
     }
     input.click()
   }, [])
 
   const resetWorkspace = useCallback(() => {
+    if (cloudMode) return
     cancelOutlineRefresh()
     outlineCacheRef.current = {}
     const id = newTabId()
-    firstIdRef.current = id
     setTabs([{ id, label: 'Tab 1' }])
     setDocumentTitle('Untitled document')
     setTabBuffers({})
     setOutlineItems([])
     setOutlineActiveParaId(null)
     setActiveId(id)
-  }, [cancelOutlineRefresh])
+  }, [cancelOutlineRefresh, cloudMode])
 
   const addTab = useCallback(async () => {
-    await flushActiveTab()
+    if (cloudMode) rememberActiveTabBodyJson()
+    else await flushActiveTab()
     cancelOutlineRefresh()
     snapshotOutlineForLeavingTab(activeIdRef.current)
     const id = newTabId()
+    const blankDoc = createEmptyDocument()
+    const blankBody = snapshotDocumentBodyJson(blankDoc) as Json | null
     outlineCacheRef.current[id] = []
     setOutlineActiveParaId(null)
-    setTabs((t) => [...t, { id, label: `Tab ${t.length + 1}` }])
+    const nextTabs = [...tabsRef.current, { id, label: `Tab ${tabsRef.current.length + 1}` }]
+    tabsRef.current = nextTabs
+    activeIdRef.current = id
+    setTabs(nextTabs)
     setActiveId(id)
     setOutlineItems([])
-  }, [flushActiveTab, cancelOutlineRefresh, snapshotOutlineForLeavingTab])
+    if (cloudMode) {
+      tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [id]: blankBody }
+      currentCommentsRef.current = []
+      setTabBodyJsons(tabBodyJsonsRef.current)
+      setCloudSeedDocument(blankDoc)
+      setCloudEditorMountKey((k) => k + 1)
+      scheduleCloudWorkspaceSave()
+    }
+  }, [
+    flushActiveTab,
+    cancelOutlineRefresh,
+    snapshotOutlineForLeavingTab,
+    cloudMode,
+    rememberActiveTabBodyJson,
+    scheduleCloudWorkspaceSave,
+  ])
 
   const selectTab = useCallback(
     async (id: string) => {
       if (id === activeIdRef.current) return
-      await flushActiveTab()
+      if (cloudMode) rememberActiveTabBodyJson()
+      else await flushActiveTab()
       cancelOutlineRefresh()
       snapshotOutlineForLeavingTab(activeIdRef.current)
       setOutlineActiveParaId(null)
+      activeIdRef.current = id
       setActiveId(id)
       setOutlineItems([...(outlineCacheRef.current[id] ?? [])])
+      if (cloudMode) {
+        const doc = documentFromSyncedBodyJson(tabBodyJsonsRef.current[id] ?? null)
+        currentCommentsRef.current = (doc?.package.document.comments ?? []) as Comment[]
+        setTabBuffers((prev) => {
+          if (prev[id] === undefined) return prev
+          const next = { ...prev }
+          delete next[id]
+          return next
+        })
+        setCloudSeedDocument(doc ?? createEmptyDocument())
+        setCloudEditorMountKey((k) => k + 1)
+        scheduleCloudWorkspaceSave()
+      }
     },
-    [flushActiveTab, cancelOutlineRefresh, snapshotOutlineForLeavingTab],
+    [
+      flushActiveTab,
+      cancelOutlineRefresh,
+      snapshotOutlineForLeavingTab,
+      cloudMode,
+      rememberActiveTabBodyJson,
+      scheduleCloudWorkspaceSave,
+    ],
   )
 
   const closeTab = useCallback(
@@ -220,36 +1409,66 @@ export function DocxEditorApp() {
       cancelOutlineRefresh()
       const wasActive = id === activeIdRef.current
       if (wasActive) {
-        await flushActiveTab()
+        if (cloudMode) rememberActiveTabBodyJson()
+        else await flushActiveTab()
         snapshotOutlineForLeavingTab(id)
       }
       delete outlineCacheRef.current[id]
 
-      let fallbackId: string | undefined
-      setTabs((prev) => {
-        if (prev.length <= 1) return prev
-        const nextTabs = prev.filter((t) => t.id !== id)
-        fallbackId = nextTabs[0]?.id
-        return nextTabs
-      })
+      const nextTabs = tabsRef.current.filter((t) => t.id !== id)
+      const fallbackId = nextTabs[0]?.id
+      tabsRef.current = nextTabs
+      setTabs(nextTabs)
       setTabBuffers((prev) => {
         const next = { ...prev }
         delete next[id]
         return next
       })
+      if (cloudMode) {
+        const nextBodies = { ...tabBodyJsonsRef.current }
+        delete nextBodies[id]
+        tabBodyJsonsRef.current = nextBodies
+        setTabBodyJsons(nextBodies)
+      }
 
       if (wasActive && fallbackId) {
+        activeIdRef.current = fallbackId
         setActiveId(fallbackId)
         setOutlineItems([...(outlineCacheRef.current[fallbackId] ?? [])])
         setOutlineActiveParaId(null)
+        if (cloudMode) {
+          const doc = documentFromSyncedBodyJson(
+            tabBodyJsonsRef.current[fallbackId] ?? null,
+          )
+          currentCommentsRef.current = (doc?.package.document.comments ?? []) as Comment[]
+          setTabBuffers((prev) => {
+            if (prev[fallbackId] === undefined) return prev
+            const next = { ...prev }
+            delete next[fallbackId]
+            return next
+          })
+          setCloudSeedDocument(doc ?? createEmptyDocument())
+          setCloudEditorMountKey((k) => k + 1)
+        }
       }
+      if (cloudMode) scheduleCloudWorkspaceSave()
     },
-    [flushActiveTab, cancelOutlineRefresh, snapshotOutlineForLeavingTab],
+    [
+      flushActiveTab,
+      cancelOutlineRefresh,
+      snapshotOutlineForLeavingTab,
+      cloudMode,
+      rememberActiveTabBodyJson,
+      scheduleCloudWorkspaceSave,
+    ],
   )
 
   const renameTab = useCallback((id: string, label: string) => {
-    setTabs((rows) => rows.map((t) => (t.id === id ? { ...t, label } : t)))
-  }, [])
+    const next = tabsRef.current.map((t) => (t.id === id ? { ...t, label } : t))
+    tabsRef.current = next
+    setTabs(next)
+    if (cloudMode) scheduleCloudWorkspaceSave()
+  }, [cloudMode, scheduleCloudWorkspaceSave])
 
   const showWordCount = useCallback(() => {
     const pm = editorRef.current?.getEditorRef()?.getState()
@@ -267,7 +1486,6 @@ export function DocxEditorApp() {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get('tab')
     if (q && tabsRef.current.some((t) => t.id === q)) setActiveId(q)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-time URL bootstrap
   }, [])
 
   useEffect(() => {
@@ -320,15 +1538,41 @@ export function DocxEditorApp() {
   }, [addTab, resetWorkspace, saveDocx, showShortcutHelp, showWordCount])
 
   const hasBuffer = tabBuffers[activeId] !== undefined
+  // New schema object when switching to a tab that has no buffer yet (see key={activeId} on DocxEditor).
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- deps deliberately only activeId
   const emptySeed = useMemo(() => createEmptyDocument(), [activeId])
 
-  const docxExternalPlugins = useMemo(() => [createDocxSmartTypingPlugin()], [])
+  const saveStatusLabel =
+    saveStatus === 'saving'
+      ? 'Saving…'
+      : saveStatus === 'error'
+        ? checkpointError
+          ? `Could not save: ${checkpointError}`
+          : 'Could not save'
+        : saveStatus === 'saved'
+          ? 'Saved to cloud (Storage + JSON + tabs) — other tabs update instantly'
+          : cloudMode
+            ? 'Realtime JSON sync · tabs/title save automatically'
+            : ''
 
   return (
     <div className="docs-shell">
       <div className="docs-body docs-body--docx">
         <div className="docx-workspace docx-workspace--integrated">
           <div className="docx-app-toolbar docx-app-toolbar--full">
+            {cloudDocumentId ? (
+              <Link to="/" className="docx-toolbar-link">
+                Documents
+              </Link>
+            ) : null}
+            {cloudDocumentId ? (
+              <Link
+                to={`/document/${cloudDocumentId}/report`}
+                className="docx-toolbar-link"
+              >
+                AI report
+              </Link>
+            ) : null}
             <button type="button" onClick={uploadDocx}>
               Upload .docx
             </button>
@@ -338,63 +1582,109 @@ export function DocxEditorApp() {
             <button type="button" onClick={showShortcutHelp}>
               Shortcuts
             </button>
+            {cloudMode && livePresencePeers.length > 0 ? (
+              <span
+                className="docx-live-presence"
+                title={livePresencePeers
+                  .map(
+                    (p) =>
+                      `Other editor${p.paraId ? ` · ¶${p.paraId.slice(0, 8)}…` : ''}`,
+                  )
+                  .join('\n')}
+              >
+                {livePresencePeers.map((p) => (
+                  <span
+                    key={p.src}
+                    className="docx-live-presence__dot"
+                    style={{ background: p.color }}
+                    aria-hidden
+                  />
+                ))}
+                <span className="docx-live-presence__label">Live</span>
+              </span>
+            ) : null}
+            {cloudMode && saveStatusLabel ? (
+              <span className="docx-save-status" aria-live="polite">
+                {saveStatusLabel}
+              </span>
+            ) : null}
           </div>
 
           <div className="docx-editor-body">
             <div className="docx-editor-column">
-              <DocxEditor
-                key={activeId}
-                ref={editorRef}
-                {...(hasBuffer
-                  ? { documentBuffer: tabBuffers[activeId] }
-                  : { document: emptySeed })}
-                author="You"
-                documentName={documentTitle}
-                onDocumentNameChange={setDocumentTitle}
-                showOutline={false}
-                showOutlineButton={false}
-                onChange={(doc) => scheduleOutlineRefresh(doc)}
-                onSelectionChange={() => {
-                  queueMicrotask(() => syncOutlineSelection())
-                }}
-                externalPlugins={docxExternalPlugins}
-                style={{ flex: 1, minHeight: 0, width: '100%' }}
-                editorLeftPanel={
-                  tabsSidebarCollapsed ? (
-                    <button
-                      type="button"
-                      className="docx-tabs-pill"
-                      title="Show sections"
-                      aria-label={`Show sections (${tabs.length})`}
-                      aria-expanded={false}
-                      onClick={() => setTabsSidebarCollapsed(false)}
-                    >
-                      <span className="docx-tabs-pill__icon" aria-hidden>
-                        <IcDocsTab />
-                      </span>
-                      <span className="docx-tabs-pill__count">{tabs.length}</span>
-                    </button>
-                  ) : (
-                    <DocumentTabsSidebar
-                      embedded
-                      railTitle="Sections"
-                      collapsed={false}
-                      onToggleCollapsed={() => setTabsSidebarCollapsed(true)}
-                      tabs={tabs}
-                      activeId={activeId}
-                      activeTabKey={activeId}
-                      onSelect={(id) => void selectTab(id)}
-                      onAdd={() => void addTab()}
-                      onRename={renameTab}
-                      onCloseTab={(id) => void closeTab(id)}
-                      outlineItems={outlineItems}
-                      outlineActiveParaId={outlineActiveParaId}
-                      onOutlineSelect={handleOutlineSelect}
-                    />
-                  )
-                }
-                editorLeftPanelReservePx={tabsSidebarCollapsed ? 52 : 292}
-              />
+              {cloudMode && !cloudHydrated ? (
+                <div className="docx-cloud-loading" role="status" aria-live="polite">
+                  Loading document…
+                </div>
+              ) : (
+                <DocxEditor
+                  key={
+                    cloudMode && cloudDocumentId
+                      ? `${activeId}-cloud-${cloudEditorMountKey}`
+                      : activeId
+                  }
+                  ref={editorRef}
+                  {...(hasBuffer
+                    ? { documentBuffer: tabBuffers[activeId] }
+                    : { document: cloudSeedDocument ?? emptySeed })}
+                  author="You"
+                  documentName={documentTitle}
+                  onDocumentNameChange={setDocumentTitle}
+                  showOutline={false}
+                  showOutlineButton={false}
+                  onChange={handleEditorChange}
+                  onError={(err) => {
+                    console.error(err)
+                    setCheckpointError(err.message)
+                    setSaveStatus('error')
+                  }}
+                  onSelectionChange={() => {
+                    queueMicrotask(() => {
+                      syncOutlineSelection()
+                      broadcastCursorHint()
+                    })
+                  }}
+                  onCommentsChange={handleCommentsChange}
+                  externalPlugins={docxExternalPlugins}
+                  style={{ flex: 1, minHeight: 0, width: '100%' }}
+                  editorLeftPanel={
+                    tabsSidebarCollapsed ? (
+                      <button
+                        type="button"
+                        className="docx-tabs-pill"
+                        title="Show sections"
+                        aria-label={`Show sections (${tabs.length})`}
+                        aria-expanded={false}
+                        onClick={() => setTabsSidebarCollapsed(false)}
+                      >
+                        <span className="docx-tabs-pill__icon" aria-hidden>
+                          <IcDocsTab />
+                        </span>
+                        <span className="docx-tabs-pill__count">{tabs.length}</span>
+                      </button>
+                    ) : (
+                      <DocumentTabsSidebar
+                        embedded
+                        railTitle="Sections"
+                        collapsed={false}
+                        showAddTab
+                        onToggleCollapsed={() => setTabsSidebarCollapsed(true)}
+                        tabs={tabs}
+                        activeId={activeId}
+                        activeTabKey={activeId}
+                        onSelect={(id) => void selectTab(id)}
+                        onAdd={() => void addTab()}
+                        onRename={renameTab}
+                        onCloseTab={(id) => void closeTab(id)}
+                        outlineItems={outlineItems}
+                        outlineActiveParaId={outlineActiveParaId}
+                        onOutlineSelect={handleOutlineSelect}
+                      />
+                    )
+                  }
+                  editorLeftPanelReservePx={tabsSidebarCollapsed ? 52 : 292}
+                />
+              )}
             </div>
           </div>
         </div>

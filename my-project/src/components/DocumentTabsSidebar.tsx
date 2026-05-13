@@ -33,6 +33,8 @@ type Props = {
   embedded?: boolean;
   /** Heading for the tab rail (e.g. "Sections" vs "Document tabs"). */
   railTitle?: string;
+  /** When false, hide the add-tab control (e.g. cloud single-tab workspace). */
+  showAddTab?: boolean;
 };
 
 export function DocumentTabsSidebar({
@@ -50,6 +52,7 @@ export function DocumentTabsSidebar({
   onOutlineSelect = () => {},
   embedded = false,
   railTitle = "Document tabs",
+  showAddTab = true,
 }: Props) {
   const railAriaLabel = `${railTitle} and outline`;
   const [menuForId, setMenuForId] = useState<string | null>(null);
@@ -107,15 +110,19 @@ export function DocumentTabsSidebar({
           <IcArrowBack />
         </button>
         <span className="docs-tab-sidebar__title">{railTitle}</span>
-        <button
-          type="button"
-          className="docs-tab-sidebar__plus"
-          onClick={onAdd}
-          title="Add tab to this document"
-          aria-label="Add tab to this document"
-        >
-          <IcAdd />
-        </button>
+        {showAddTab ? (
+          <button
+            type="button"
+            className="docs-tab-sidebar__plus"
+            onClick={onAdd}
+            title="Add tab to this document"
+            aria-label="Add tab to this document"
+          >
+            <IcAdd />
+          </button>
+        ) : (
+          <span className="docs-tab-sidebar__plus-spacer" aria-hidden />
+        )}
       </div>
       <ul className="docs-tab-sidebar__list" role="tablist">
         {tabs.map((tab) => (

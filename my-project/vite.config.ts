@@ -10,6 +10,9 @@ const reactDomRoot = path.resolve(__dirname, 'node_modules/react-dom')
 
 // https://vite.dev/config/
 export default defineConfig({
+  server: {
+    port: 5175,
+  },
   plugins: [react()],
   /**
    * Linked `file:../docx-editor-main/packages/react` can resolve a second React (monorepo / bun).
