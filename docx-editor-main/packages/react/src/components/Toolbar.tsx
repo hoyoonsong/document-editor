@@ -205,6 +205,8 @@ export interface ToolbarProps {
   onOpenImageProperties?: () => void;
   /** Callback to open page setup dialog */
   onPageSetup?: () => void;
+  /** Callback to show keyboard shortcuts/help from the Help menu */
+  onShortcutHelp?: () => void;
   /** Table context when cursor is in a table */
   tableContext?: {
     isInTable: boolean;

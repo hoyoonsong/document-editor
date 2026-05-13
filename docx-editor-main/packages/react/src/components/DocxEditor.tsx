@@ -400,6 +400,8 @@ export interface DocxEditorProps {
   documentNameEditable?: boolean;
   /** Custom right-side actions for the title bar */
   renderTitleBarRight?: () => ReactNode;
+  /** Callback shown in Help → Keyboard shortcuts */
+  onShortcutHelp?: () => void;
   /** Translation overrides. Import a locale JSON file and pass it directly. */
   i18n?: Translations;
   /**
@@ -1314,6 +1316,7 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     onDocumentNameChange,
     documentNameEditable = true,
     renderTitleBarRight,
+    onShortcutHelp,
     i18n,
     agentPanel,
     editorLeftPanel,
@@ -5002,6 +5005,7 @@ body { background: white; }
                       onImageTransform={handleImageTransform}
                       onOpenImageProperties={handleOpenImageProperties}
                       onPageSetup={handleOpenPageSetup}
+                      onShortcutHelp={onShortcutHelp}
                       tableContext={state.pmTableContext}
                       onTableAction={handleTableAction}
                     >

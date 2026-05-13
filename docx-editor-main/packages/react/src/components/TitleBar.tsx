@@ -124,6 +124,7 @@ export function MenuBar() {
     onInsertPageBreak,
     onInsertTOC,
     onRefocusEditor,
+    onShortcutHelp,
   } = ctx;
 
   const handleFormat = useCallback(
@@ -267,6 +268,15 @@ export function MenuBar() {
         label={t('toolbar.help')}
         disabled={disabled}
         items={[
+          ...(onShortcutHelp
+            ? [
+                {
+                  label: 'Keyboard shortcuts',
+                  onClick: onShortcutHelp,
+                } as MenuEntry,
+                { type: 'separator' as const } as MenuEntry,
+              ]
+            : []),
           {
             label: t('toolbar.reportIssue'),
             onClick: () => openReportIssue(),

@@ -1,49 +1,47 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   DocxEditor,
   type DocxEditorRef,
   createEmptyDocument,
   type Document,
   type Comment,
-} from '@eigenpal/docx-js-editor'
-import '@eigenpal/docx-js-editor/styles.css'
-import { DocumentTabsSidebar, type DocTab } from './components/DocumentTabsSidebar'
-import { IcDocsTab } from './components/DocsIcons'
-import { buildOutline, type OutlineItem } from './docxOutline'
-import { createDocxSmartTypingPlugin } from './docxSmartTypingPlugin'
-import type { RealtimeChannel } from '@supabase/supabase-js'
-import { useAuth } from './auth/AuthProvider'
-import { supabase } from './lib/supabaseClient'
-import { createEditTelemetryPlugin } from './editTelemetryPlugin'
-import type { EditOperationInsert } from './editTelemetryPlugin'
-import { flushEditOperations } from './editOperationsQueue'
+} from "@eigenpal/docx-js-editor";
+import "@eigenpal/docx-js-editor/styles.css";
+import {
+  DocumentTabsSidebar,
+  type DocTab,
+} from "./components/DocumentTabsSidebar";
+import { IcDocsTab } from "./components/DocsIcons";
+import { buildOutline, type OutlineItem } from "./docxOutline";
+import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import { useAuth } from "./auth/AuthProvider";
+import { supabase } from "./lib/supabaseClient";
+import { createEditTelemetryPlugin } from "./editTelemetryPlugin";
+import type { EditOperationInsert } from "./editTelemetryPlugin";
+import { flushEditOperations } from "./editOperationsQueue";
 import {
   clearCloudDraft,
   readCloudDraft,
   writeCloudDraft,
-} from './cloudDocumentDraft'
+} from "./cloudDocumentDraft";
 import {
   snapshotDocumentBodyJson,
   documentFromSyncedBodyJson,
-} from './documentBodySync'
-import type { Json } from './types/database'
+} from "./documentBodySync";
+import type { Json } from "./types/database";
 
 /** Realtime / REST often return `bigint` columns as string; normalize for revision compares. */
 function asRevision(v: unknown): number | null {
-  if (v == null) return null
-  if (typeof v === 'number' && Number.isFinite(v)) return v
-  if (typeof v === 'string') {
-    const n = Number(v)
-    return Number.isFinite(n) ? n : null
+  if (v == null) return null;
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
   }
-  return null
+  return null;
 }
 
 /* eslint-disable react-hooks/refs -- DocxEditor / ProseMirror uses imperative refs */
@@ -58,85 +56,94 @@ async function saveFullDocumentWhenReady(
   ref: DocxEditorRef,
   maxWaitMs = 18_000,
 ): Promise<ArrayBuffer | null> {
-  const stepMs = 20
-  const deadline = Date.now() + maxWaitMs
+  const stepMs = 20;
+  const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
-    const agent = ref.getAgent()
+    const agent = ref.getAgent();
     if (agent) {
       try {
-        const buf = await ref
-          .save({ selective: false })
-          .catch(() => null)
-        if (buf) return buf
+        const buf = await ref.save({ selective: false }).catch(() => null);
+        if (buf) return buf;
       } catch {
         // PM teardown / race; retry shortly.
       }
     }
-    await new Promise((r) => setTimeout(r, stepMs))
+    await new Promise((r) => setTimeout(r, stepMs));
   }
-  return null
+  return null;
 }
 
 function hslForPeerKey(uid: string): string {
-  let h = 0
-  for (let i = 0; i < uid.length; i++) h = (h * 31 + uid.charCodeAt(i)) >>> 0
-  return `hsl(${h % 360} 72% 44%)`
+  let h = 0;
+  for (let i = 0; i < uid.length; i++) h = (h * 31 + uid.charCodeAt(i)) >>> 0;
+  return `hsl(${h % 360} 72% 44%)`;
 }
 
 function cloneDocumentForSeed(doc: Document): Document {
   try {
-    return structuredClone(doc)
+    return structuredClone(doc);
   } catch {
-    return doc
+    return doc;
   }
 }
 
 function newTabId() {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
+  return typeof crypto !== "undefined" && crypto.randomUUID
     ? crypto.randomUUID()
-    : `t.${Date.now()}`
+    : `t.${Date.now()}`;
 }
 
 type CloudWorkspace = {
-  v: 1
-  tabs: DocTab[]
-  activeId: string
-  tabBodies: Record<string, Json | null>
-}
+  v: 1;
+  tabs: DocTab[];
+  activeId: string;
+  tabBodies: Record<string, Json | null>;
+};
+
+type AppModalState = {
+  title: string;
+  body: ReactNode;
+  confirmLabel?: string;
+} | null;
 
 function parseCloudWorkspace(json: Json | null): CloudWorkspace | null {
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return null
-  const o = json as Record<string, unknown>
-  if (o.v !== 1 || !Array.isArray(o.tabs)) return null
+  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+  const o = json as Record<string, unknown>;
+  if (o.v !== 1 || !Array.isArray(o.tabs)) return null;
   const tabs = o.tabs
     .map((t): DocTab | null => {
-      if (!t || typeof t !== 'object') return null
-      const r = t as Record<string, unknown>
-      return typeof r.id === 'string' && typeof r.label === 'string'
+      if (!t || typeof t !== "object") return null;
+      const r = t as Record<string, unknown>;
+      return typeof r.id === "string" && typeof r.label === "string"
         ? { id: r.id, label: r.label }
-        : null
+        : null;
     })
-    .filter((t): t is DocTab => t != null)
-  if (tabs.length === 0) return null
+    .filter((t): t is DocTab => t != null);
+  if (tabs.length === 0) return null;
   const rawBodies =
-    o.tabBodies && typeof o.tabBodies === 'object' && !Array.isArray(o.tabBodies)
+    o.tabBodies &&
+    typeof o.tabBodies === "object" &&
+    !Array.isArray(o.tabBodies)
       ? (o.tabBodies as Record<string, Json | null>)
-      : {}
+      : {};
   const activeId =
-    typeof o.activeId === 'string' && tabs.some((t) => t.id === o.activeId)
+    typeof o.activeId === "string" && tabs.some((t) => t.id === o.activeId)
       ? o.activeId
-      : tabs[0].id
-  return { v: 1, tabs, activeId, tabBodies: rawBodies }
+      : tabs[0].id;
+  return { v: 1, tabs, activeId, tabBodies: rawBodies };
 }
 
-function bodyJsonWithComments(body: Json | null, comments: Comment[]): Json | null {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return body
+function bodyJsonWithComments(
+  body: Json | null,
+  comments: Comment[],
+): Json | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
   try {
-    const cloned = JSON.parse(JSON.stringify(body)) as Record<string, unknown>
-    cloned.comments = JSON.parse(JSON.stringify(comments))
-    return cloned as Json
+    const cloned = JSON.parse(JSON.stringify(body)) as Record<string, unknown>;
+    cloned.comments = JSON.parse(JSON.stringify(comments));
+    return cloned as Json;
   } catch {
-    return body
+    return body;
   }
 }
 
@@ -153,284 +160,296 @@ function buildCloudWorkspacePayload(
     // Multi-tab documents need per-tab snapshots because `doc_body_json`
     // can only represent one active body at a time.
     tabBodies: tabs.length > 1 ? tabBodies : {},
-  }
+  };
 }
 
 export type DocxEditorAppProps = {
   /** When set, enables Supabase load/autosave, telemetry, and single-tab workspace. */
-  cloudDocumentId?: string
-}
+  cloudDocumentId?: string;
+};
 
 export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
-  const navigate = useNavigate()
-  const { user } = useAuth()
+  const navigate = useNavigate();
+  const { user } = useAuth();
 
-  const initialTabId = useMemo(() => newTabId(), [])
+  const initialTabId = useMemo(() => newTabId(), []);
   /** Stable per mount for same-origin BroadcastChannel (cross-tab/window dedupe). */
-  const editorSessionId = useMemo(() => newTabId(), [])
+  const editorSessionId = useMemo(() => newTabId(), []);
 
-  const editorRef = useRef<DocxEditorRef>(null)
-  const sameOriginDocChannelRef = useRef<BroadcastChannel | null>(null)
+  const editorRef = useRef<DocxEditorRef>(null);
+  const sameOriginDocChannelRef = useRef<BroadcastChannel | null>(null);
   const saveStatusResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
-  )
-  const cloudWorkspaceSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  )
+  );
+  const cloudWorkspaceSaveTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   /** Bumped only on successful Storage checkpoints (touch_document_storage RPC). */
-  const storageRevisionRef = useRef(0)
-  const remoteApplyInFlightRef = useRef(false)
-  const activeIdRef = useRef(initialTabId)
-  const tabsRef = useRef<DocTab[]>([{ id: initialTabId, label: 'Tab 1' }])
+  const storageRevisionRef = useRef(0);
+  const remoteApplyInFlightRef = useRef(false);
+  const activeIdRef = useRef(initialTabId);
+  const tabsRef = useRef<DocTab[]>([{ id: initialTabId, label: "Tab 1" }]);
 
   const [tabs, setTabs] = useState<DocTab[]>([
-    { id: initialTabId, label: 'Tab 1' },
-  ])
-  const [activeId, setActiveId] = useState(initialTabId)
-  const [documentTitle, setDocumentTitle] = useState('Untitled document')
-  const [tabBuffers, setTabBuffers] = useState<Record<string, ArrayBuffer>>({})
-  const [tabBodyJsons, setTabBodyJsons] = useState<Record<string, Json | null>>({})
-  const [tabsSidebarCollapsed, setTabsSidebarCollapsed] = useState(false)
-  const [outlineItems, setOutlineItems] = useState<OutlineItem[]>([])
-  const [outlineActiveParaId, setOutlineActiveParaId] = useState<string | null>(null)
+    { id: initialTabId, label: "Tab 1" },
+  ]);
+  const [activeId, setActiveId] = useState(initialTabId);
+  const [documentTitle, setDocumentTitle] = useState("Untitled document");
+  const [tabBuffers, setTabBuffers] = useState<Record<string, ArrayBuffer>>({});
+  const [tabBodyJsons, setTabBodyJsons] = useState<Record<string, Json | null>>(
+    {},
+  );
+  const [tabsSidebarCollapsed, setTabsSidebarCollapsed] = useState(false);
+  const [outlineItems, setOutlineItems] = useState<OutlineItem[]>([]);
+  const [outlineActiveParaId, setOutlineActiveParaId] = useState<string | null>(
+    null,
+  );
+  const [appModal, setAppModal] = useState<AppModalState>(null);
 
-  const outlineItemsRef = useRef<OutlineItem[]>([])
+  const outlineItemsRef = useRef<OutlineItem[]>([]);
 
   const [saveStatus, setSaveStatus] = useState<
-    'idle' | 'saving' | 'saved' | 'error'
-  >('idle')
-  const [checkpointError, setCheckpointError] = useState<string | null>(null)
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [checkpointError, setCheckpointError] = useState<string | null>(null);
 
-  const [cloudHydrated, setCloudHydrated] = useState(() => !cloudDocumentId)
+  const [cloudHydrated, setCloudHydrated] = useState(() => !cloudDocumentId);
   /** Bump so DocxEditor remounts after cloud buffer is known (avoids PM/save desync). */
-  const [cloudEditorMountKey, setCloudEditorMountKey] = useState(0)
+  const [cloudEditorMountKey, setCloudEditorMountKey] = useState(0);
   /** When there is no `.docx` in Storage, seed the editor from `documents.doc_body_json`. */
-  const [cloudSeedDocument, setCloudSeedDocument] = useState<Document | null>(null)
+  const [cloudSeedDocument, setCloudSeedDocument] = useState<Document | null>(
+    null,
+  );
 
   /** Other sessions on this document (Realtime broadcast — coarse caret / presence). */
   const [livePresencePeers, setLivePresencePeers] = useState<
-    { src: string; uid: string; paraId: string | null; color: string; at: number }[]
-  >([])
+    {
+      src: string;
+      uid: string;
+      paraId: string | null;
+      color: string;
+      at: number;
+    }[]
+  >([]);
 
-  const outlineCacheRef = useRef<Record<string, OutlineItem[]>>({})
+  const outlineCacheRef = useRef<Record<string, OutlineItem[]>>({});
 
-  const tabBuffersRef = useRef<Record<string, ArrayBuffer>>({})
-  const tabBodyJsonsRef = useRef<Record<string, Json | null>>({})
-  const currentCommentsRef = useRef<Comment[]>([])
+  const tabBuffersRef = useRef<Record<string, ArrayBuffer>>({});
+  const tabBodyJsonsRef = useRef<Record<string, Json | null>>({});
+  const currentCommentsRef = useRef<Comment[]>([]);
   /** Monotonic `documents.text_sync_revision` we have applied or authored. */
-  const serverBodyRevRef = useRef(0)
+  const serverBodyRevRef = useRef(0);
   /** True after local edits until a successful `sync_document_body_json` completes. */
-  const bodyDirtyRef = useRef(false)
+  const bodyDirtyRef = useRef(false);
   /** Skip treating the next `onChange` as a user edit (remote `loadDocument`). */
-  const ignoreEditorChangeRef = useRef(false)
-  const syncBodyInFlightRef = useRef(false)
+  const ignoreEditorChangeRef = useRef(false);
+  const syncBodyInFlightRef = useRef(false);
 
   useEffect(() => {
-    tabBuffersRef.current = tabBuffers
-  }, [tabBuffers])
+    tabBuffersRef.current = tabBuffers;
+  }, [tabBuffers]);
 
   useEffect(() => {
-    tabBodyJsonsRef.current = tabBodyJsons
-  }, [tabBodyJsons])
+    tabBodyJsonsRef.current = tabBodyJsons;
+  }, [tabBodyJsons]);
 
   useEffect(() => {
-    serverBodyRevRef.current = 0
-    bodyDirtyRef.current = false
-    queueMicrotask(() => setLivePresencePeers([]))
-  }, [cloudDocumentId])
+    serverBodyRevRef.current = 0;
+    bodyDirtyRef.current = false;
+    queueMicrotask(() => setLivePresencePeers([]));
+  }, [cloudDocumentId]);
 
   useEffect(() => {
-    activeIdRef.current = activeId
-  }, [activeId])
+    activeIdRef.current = activeId;
+  }, [activeId]);
 
   useEffect(() => {
-    tabsRef.current = tabs
-  }, [tabs])
+    tabsRef.current = tabs;
+  }, [tabs]);
 
   useEffect(() => {
-    outlineItemsRef.current = outlineItems
-  }, [outlineItems])
+    outlineItemsRef.current = outlineItems;
+  }, [outlineItems]);
 
-  const cloudMode = Boolean(cloudDocumentId && user?.id)
+  const cloudMode = Boolean(cloudDocumentId && user?.id);
 
   const mergePresencePeer = useCallback(
     (row: { src: string; uid?: string; paraId?: string | null }) => {
-      const colorKey = row.uid ?? row.src
-      const color = hslForPeerKey(colorKey)
-      const now = Date.now()
+      const colorKey = row.uid ?? row.src;
+      const color = hslForPeerKey(colorKey);
+      const now = Date.now();
       setLivePresencePeers((prev) => {
-        const m = new Map(prev.map((p) => [p.src, p]))
-        const cur = m.get(row.src)
+        const m = new Map(prev.map((p) => [p.src, p]));
+        const cur = m.get(row.src);
         m.set(row.src, {
           src: row.src,
-          uid: row.uid ?? cur?.uid ?? '',
-          paraId:
-            row.paraId !== undefined ? row.paraId : (cur?.paraId ?? null),
+          uid: row.uid ?? cur?.uid ?? "",
+          paraId: row.paraId !== undefined ? row.paraId : (cur?.paraId ?? null),
           color,
           at: now,
-        })
-        return [...m.values()].filter((p) => now - p.at < 10_000)
-      })
+        });
+        return [...m.values()].filter((p) => now - p.at < 10_000);
+      });
     },
     [],
-  )
+  );
 
   const broadcastCursorHint = useCallback(() => {
-    const ch = broadcastChannelRef.current
-    if (!ch || !user?.id || document.visibilityState !== 'visible') return
-    const now = Date.now()
-    if (now - cursorBroadcastThrottleRef.current < 120) return
-    cursorBroadcastThrottleRef.current = now
-    const paraId = editorRef.current?.getSelectionInfo()?.paraId ?? null
+    const ch = broadcastChannelRef.current;
+    if (!ch || !user?.id || document.visibilityState !== "visible") return;
+    const now = Date.now();
+    if (now - cursorBroadcastThrottleRef.current < 120) return;
+    cursorBroadcastThrottleRef.current = now;
+    const paraId = editorRef.current?.getSelectionInfo()?.paraId ?? null;
     void ch.send({
-      type: 'broadcast',
-      event: 'cursor_para',
+      type: "broadcast",
+      event: "cursor_para",
       payload: { src: editorSessionId, uid: user.id, paraId },
-    })
-  }, [user, editorSessionId])
+    });
+  }, [user, editorSessionId]);
 
-  const seqRef = useRef(0)
+  const seqRef = useRef(0);
   const nextSeq = useCallback(() => {
-    seqRef.current += 1
-    return seqRef.current
-  }, [])
+    seqRef.current += 1;
+    return seqRef.current;
+  }, []);
 
   useEffect(() => {
-    seqRef.current = 0
-  }, [cloudDocumentId])
+    seqRef.current = 0;
+  }, [cloudDocumentId]);
 
   const telemetrySessionId = useMemo(() => {
-    if (!cloudDocumentId || !user?.id) return 'offline'
+    if (!cloudDocumentId || !user?.id) return "offline";
     return (
       globalThis.crypto?.randomUUID?.() ??
       `offline-${cloudDocumentId}-${user.id}`
-    )
-  }, [cloudDocumentId, user])
+    );
+  }, [cloudDocumentId, user]);
 
-  const pendingTelemetryRef = useRef<EditOperationInsert[]>([])
+  const pendingTelemetryRef = useRef<EditOperationInsert[]>([]);
 
   const flushTelemetryPending = useCallback(() => {
-    const batch = pendingTelemetryRef.current.splice(0)
-    if (batch.length === 0) return
-    void flushEditOperations(supabase, batch)
-  }, [])
+    const batch = pendingTelemetryRef.current.splice(0);
+    if (batch.length === 0) return;
+    void flushEditOperations(supabase, batch);
+  }, []);
 
   const onTelemetryOps = useCallback((rows: EditOperationInsert[]) => {
-    pendingTelemetryRef.current.push(...rows)
-  }, [])
+    pendingTelemetryRef.current.push(...rows);
+  }, []);
 
-  const smartTypingPlugin = useMemo(() => createDocxSmartTypingPlugin(), [])
+  const smartTypingPlugin = useMemo(() => createDocxSmartTypingPlugin(), []);
 
   const telemetryPlugin = useMemo(() => {
-    if (!cloudDocumentId || !user?.id) return null
+    if (!cloudDocumentId || !user?.id) return null;
     return createEditTelemetryPlugin({
       getDocumentId: () => cloudDocumentId,
       getUserId: () => user.id,
       sessionId: telemetrySessionId,
       nextSeq,
       onOperations: onTelemetryOps,
-    })
-  }, [
-    cloudDocumentId,
-    user,
-    telemetrySessionId,
-    nextSeq,
-    onTelemetryOps,
-  ])
+    });
+  }, [cloudDocumentId, user, telemetrySessionId, nextSeq, onTelemetryOps]);
 
   const docxExternalPlugins = useMemo(() => {
-    const list = [smartTypingPlugin]
-    if (telemetryPlugin) list.push(telemetryPlugin)
-    return list
-  }, [smartTypingPlugin, telemetryPlugin])
+    const list = [smartTypingPlugin];
+    if (telemetryPlugin) list.push(telemetryPlugin);
+    return list;
+  }, [smartTypingPlugin, telemetryPlugin]);
 
-  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const plaintextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const broadcastChannelRef = useRef<RealtimeChannel | null>(null)
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const plaintextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const broadcastChannelRef = useRef<RealtimeChannel | null>(null);
   /** Debounce postgres `documents` UPDATE → resync (same pattern as AI report `loadReport`). */
-  const dbResyncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const cursorBroadcastThrottleRef = useRef(0)
-  const didPostHydratePlaintextRef = useRef(false)
+  const dbResyncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const cursorBroadcastThrottleRef = useRef(0);
+  const didPostHydratePlaintextRef = useRef(false);
 
   const runCloudCheckpoint = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return
-    const ref = editorRef.current
-    if (!ref) return
-    flushTelemetryPending()
-    setCheckpointError(null)
-    setSaveStatus('saving')
+    if (!cloudDocumentId || !user?.id) return;
+    const ref = editorRef.current;
+    if (!ref) return;
+    flushTelemetryPending();
+    setCheckpointError(null);
+    setSaveStatus("saving");
     await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    })
-    let buf = await saveFullDocumentWhenReady(ref, 20_000)
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    let buf = await saveFullDocumentWhenReady(ref, 20_000);
     if (!buf) {
-      await new Promise((r) => setTimeout(r, 220))
-      buf = await saveFullDocumentWhenReady(ref, 14_000)
+      await new Promise((r) => setTimeout(r, 220));
+      buf = await saveFullDocumentWhenReady(ref, 14_000);
     }
     if (!buf) {
-      const msg = 'Editor could not serialize the document yet (try again in a moment).'
-      console.error('cloud checkpoint:', msg)
-      setCheckpointError(msg)
-      setSaveStatus('error')
-      return
+      const msg =
+        "Editor could not serialize the document yet (try again in a moment).";
+      console.error("cloud checkpoint:", msg);
+      setCheckpointError(msg);
+      setSaveStatus("error");
+      return;
     }
-    const path = `${user.id}/${cloudDocumentId}.docx`
-    const { error } = await supabase.storage.from('documents').upload(path, buf, {
-      upsert: true,
-      contentType:
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    })
+    const path = `${user.id}/${cloudDocumentId}.docx`;
+    const { error } = await supabase.storage
+      .from("documents")
+      .upload(path, buf, {
+        upsert: true,
+        contentType:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
     if (error) {
-      console.warn('checkpoint upload:', error.message)
-      setCheckpointError(error.message)
-      setSaveStatus('error')
-      return
+      console.warn("checkpoint upload:", error.message);
+      setCheckpointError(error.message);
+      setSaveStatus("error");
+      return;
     }
-    const comments = ref.getComments() ?? currentCommentsRef.current
-    currentCommentsRef.current = comments
+    const comments = ref.getComments() ?? currentCommentsRef.current;
+    currentCommentsRef.current = comments;
     const bodyJson = bodyJsonWithComments(
-      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ?? null) as Json | null,
+      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+        null) as Json | null,
       comments,
-    )
+    );
     if (bodyJson) {
       tabBodyJsonsRef.current = {
         ...tabBodyJsonsRef.current,
         [activeIdRef.current]: bodyJson as Json,
-      }
-      setTabBodyJsons(tabBodyJsonsRef.current)
+      };
+      setTabBodyJsons(tabBodyJsonsRef.current);
     }
     const { data: touchRes, error: revErr } = await supabase.rpc(
-      'touch_document_storage',
+      "touch_document_storage",
       {
         p_document_id: cloudDocumentId,
         p_body: (bodyJson ?? null) as Json,
       },
-    )
+    );
     if (revErr) {
-      console.warn('touch_document_storage:', revErr.message)
-      setCheckpointError(revErr.message)
-      setSaveStatus('error')
-      return
+      console.warn("touch_document_storage:", revErr.message);
+      setCheckpointError(revErr.message);
+      setSaveStatus("error");
+      return;
     }
     const revPayload = touchRes as {
-      storage_revision?: unknown
-      text_sync_revision?: unknown
-    } | null
-    const storRev = asRevision(revPayload?.storage_revision)
-    const textRev = asRevision(revPayload?.text_sync_revision)
+      storage_revision?: unknown;
+      text_sync_revision?: unknown;
+    } | null;
+    const storRev = asRevision(revPayload?.storage_revision);
+    const textRev = asRevision(revPayload?.text_sync_revision);
     if (storRev != null) {
-      storageRevisionRef.current = storRev
-      const bc = broadcastChannelRef.current
+      storageRevisionRef.current = storRev;
+      const bc = broadcastChannelRef.current;
       void bc?.send({
-        type: 'broadcast',
-        event: 'storage_checkpoint',
+        type: "broadcast",
+        event: "storage_checkpoint",
         payload: { storage_revision: storRev },
-      })
+      });
     }
-    if (textRev != null) serverBodyRevRef.current = textRev
-    bodyDirtyRef.current = false
+    if (textRev != null) serverBodyRevRef.current = textRev;
+    bodyDirtyRef.current = false;
     await supabase
-      .from('documents')
+      .from("documents")
       .update({
         workspace_json: buildCloudWorkspacePayload(
           tabsRef.current,
@@ -438,312 +457,325 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           tabBodyJsonsRef.current,
         ) as unknown as Json,
       })
-      .eq('id', cloudDocumentId)
-      .eq('owner_id', user.id)
-    await clearCloudDraft(user.id, cloudDocumentId).catch(() => {})
-    setSaveStatus('saved')
+      .eq("id", cloudDocumentId)
+      .eq("owner_id", user.id);
+    await clearCloudDraft(user.id, cloudDocumentId).catch(() => {});
+    setSaveStatus("saved");
     try {
       sameOriginDocChannelRef.current?.postMessage({
-        t: 'checkpoint',
+        t: "checkpoint",
         sr: storRev,
         tr: textRev,
         src: editorSessionId,
-      })
+      });
     } catch {
       /* ignore */
     }
-  }, [cloudDocumentId, user, flushTelemetryPending, editorSessionId])
+  }, [cloudDocumentId, user, flushTelemetryPending, editorSessionId]);
 
   const scheduleCloudCheckpoint = useCallback(() => {
-    if (!cloudDocumentId || !user?.id) return
-    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
+    if (!cloudDocumentId || !user?.id) return;
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     autosaveTimerRef.current = setTimeout(() => {
-      autosaveTimerRef.current = null
-      void runCloudCheckpoint()
-    }, 5_000)
-  }, [cloudDocumentId, user, runCloudCheckpoint])
+      autosaveTimerRef.current = null;
+      void runCloudCheckpoint();
+    }, 5_000);
+  }, [cloudDocumentId, user, runCloudCheckpoint]);
 
   const persistLocalDraft = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return
-    const ref = editorRef.current
-    if (!ref) return
+    if (!cloudDocumentId || !user?.id) return;
+    const ref = editorRef.current;
+    if (!ref) return;
     try {
-      const buf = await saveFullDocumentWhenReady(ref, 15_000)
-      if (!buf) return
+      const buf = await saveFullDocumentWhenReady(ref, 15_000);
+      if (!buf) return;
       await writeCloudDraft(user.id, cloudDocumentId, buf, {
         storageRevision: storageRevisionRef.current,
-      })
-      flushTelemetryPending()
+      });
+      flushTelemetryPending();
     } catch (e) {
-      console.error('local draft:', e)
+      console.error("local draft:", e);
     }
-  }, [cloudDocumentId, user, flushTelemetryPending])
+  }, [cloudDocumentId, user, flushTelemetryPending]);
 
   const snapshotActiveTabBodyJson = useCallback((): Json | null => {
-    const comments = editorRef.current?.getComments() ?? currentCommentsRef.current
-    currentCommentsRef.current = comments
-    const body = (snapshotDocumentBodyJson(editorRef.current?.getDocument() ?? null) ??
-      null) as Json | null
-    return bodyJsonWithComments(body, comments)
-  }, [])
+    const comments =
+      editorRef.current?.getComments() ?? currentCommentsRef.current;
+    currentCommentsRef.current = comments;
+    const body = (snapshotDocumentBodyJson(
+      editorRef.current?.getDocument() ?? null,
+    ) ?? null) as Json | null;
+    return bodyJsonWithComments(body, comments);
+  }, []);
 
   const rememberActiveTabBodyJson = useCallback(() => {
-    if (!cloudMode) return null
-    const body = snapshotActiveTabBodyJson()
-    const tid = activeIdRef.current
-    tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [tid]: body }
-    setTabBodyJsons(tabBodyJsonsRef.current)
-    return body
-  }, [cloudMode, snapshotActiveTabBodyJson])
+    if (!cloudMode) return null;
+    const body = snapshotActiveTabBodyJson();
+    const tid = activeIdRef.current;
+    tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [tid]: body };
+    setTabBodyJsons(tabBodyJsonsRef.current);
+    return body;
+  }, [cloudMode, snapshotActiveTabBodyJson]);
 
   const persistCloudWorkspace = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return
-    const activeId = activeIdRef.current
+    if (!cloudDocumentId || !user?.id) return;
+    const activeId = activeIdRef.current;
 
     const workspace = buildCloudWorkspacePayload(
       tabsRef.current,
       activeId,
       tabBodyJsonsRef.current,
-    )
+    );
     const { error } = await supabase
-      .from('documents')
+      .from("documents")
       .update({ workspace_json: workspace as unknown as Json })
-      .eq('id', cloudDocumentId)
-      .eq('owner_id', user.id)
-    if (error) console.warn('workspace_json:', error.message)
-  }, [cloudDocumentId, user])
+      .eq("id", cloudDocumentId)
+      .eq("owner_id", user.id);
+    if (error) console.warn("workspace_json:", error.message);
+  }, [cloudDocumentId, user]);
 
   const scheduleCloudWorkspaceSave = useCallback(() => {
-    if (!cloudDocumentId || !user?.id) return
+    if (!cloudDocumentId || !user?.id) return;
     if (cloudWorkspaceSaveTimerRef.current)
-      clearTimeout(cloudWorkspaceSaveTimerRef.current)
+      clearTimeout(cloudWorkspaceSaveTimerRef.current);
     cloudWorkspaceSaveTimerRef.current = window.setTimeout(() => {
-      cloudWorkspaceSaveTimerRef.current = null
-      void persistCloudWorkspace()
-    }, 500)
-  }, [cloudDocumentId, user?.id, persistCloudWorkspace])
+      cloudWorkspaceSaveTimerRef.current = null;
+      void persistCloudWorkspace();
+    }, 500);
+  }, [cloudDocumentId, user?.id, persistCloudWorkspace]);
 
   const runDocumentBodySync = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return
-    const ref = editorRef.current
-    if (!ref) return
+    if (!cloudDocumentId || !user?.id) return;
+    const ref = editorRef.current;
+    if (!ref) return;
     /** Do not require a ProseMirror view — `getDocument()` is enough (matches checkpoint / AI report DB writes). */
-    const comments = ref.getComments() ?? currentCommentsRef.current
-    currentCommentsRef.current = comments
+    const comments = ref.getComments() ?? currentCommentsRef.current;
+    currentCommentsRef.current = comments;
     const body = bodyJsonWithComments(
-      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ?? null) as Json | null,
+      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+        null) as Json | null,
       comments,
-    )
-    if (!body) return
+    );
+    if (!body) return;
     tabBodyJsonsRef.current = {
       ...tabBodyJsonsRef.current,
       [activeIdRef.current]: body as Json,
-    }
-    setTabBodyJsons(tabBodyJsonsRef.current)
-    syncBodyInFlightRef.current = true
+    };
+    setTabBodyJsons(tabBodyJsonsRef.current);
+    syncBodyInFlightRef.current = true;
     try {
-      const { data: rev, error } = await supabase.rpc('sync_document_body_json', {
-        p_document_id: cloudDocumentId,
-        p_body: body,
-      })
+      const { data: rev, error } = await supabase.rpc(
+        "sync_document_body_json",
+        {
+          p_document_id: cloudDocumentId,
+          p_body: body,
+        },
+      );
       if (error) {
-        console.warn('sync_document_body_json:', error.message)
-        return
+        console.warn("sync_document_body_json:", error.message);
+        return;
       }
-      const r = asRevision(rev)
-      if (r != null) serverBodyRevRef.current = r
-      bodyDirtyRef.current = false
+      const r = asRevision(rev);
+      if (r != null) serverBodyRevRef.current = r;
+      bodyDirtyRef.current = false;
       if (r != null) {
         try {
           sameOriginDocChannelRef.current?.postMessage({
-            t: 'body_sync',
+            t: "body_sync",
             tr: r,
             body,
             src: editorSessionId,
-          })
+          });
         } catch {
           /* ignore */
         }
       }
     } finally {
-      syncBodyInFlightRef.current = false
+      syncBodyInFlightRef.current = false;
     }
-  }, [cloudDocumentId, user?.id, editorSessionId])
+  }, [cloudDocumentId, user?.id, editorSessionId]);
 
   const loadSyncedBodyDocument = useCallback(
     (doc: Document, textRevision: number, storageRevision?: number | null) => {
-      const tid = activeIdRef.current
+      const tid = activeIdRef.current;
       if (tabBuffersRef.current[tid] !== undefined) {
         setTabBuffers((prev) => {
-          const next = { ...prev }
-          delete next[tid]
-          return next
-        })
+          const next = { ...prev };
+          delete next[tid];
+          return next;
+        });
       }
 
-      ignoreEditorChangeRef.current = true
-      bodyDirtyRef.current = false
-      const immediateDoc = cloneDocumentForSeed(doc)
-      const seedDoc = cloneDocumentForSeed(doc)
-      currentCommentsRef.current = (doc.package.document.comments ?? []) as Comment[]
+      ignoreEditorChangeRef.current = true;
+      bodyDirtyRef.current = false;
+      const immediateDoc = cloneDocumentForSeed(doc);
+      const seedDoc = cloneDocumentForSeed(doc);
+      currentCommentsRef.current = (doc.package.document.comments ??
+        []) as Comment[];
 
       // Drive the editor like the report: row JSON -> React state -> rendered editor.
       // The imperative load gives an immediate update; the key bump guarantees the
       // visible editor is remounted with the latest `document` prop if PM misses it.
-      editorRef.current?.loadDocument(immediateDoc)
-      setCloudSeedDocument(seedDoc)
-      setCloudEditorMountKey((k) => k + 1)
+      editorRef.current?.loadDocument(immediateDoc);
+      setCloudSeedDocument(seedDoc);
+      setCloudEditorMountKey((k) => k + 1);
 
       const body = bodyJsonWithComments(
         (snapshotDocumentBodyJson(doc) ?? null) as Json | null,
-        ((doc.package.document.comments ?? []) as Comment[]),
-      )
+        (doc.package.document.comments ?? []) as Comment[],
+      );
       if (body) {
         tabBodyJsonsRef.current = {
           ...tabBodyJsonsRef.current,
           [tid]: body as Json,
-        }
-        setTabBodyJsons(tabBodyJsonsRef.current)
+        };
+        setTabBodyJsons(tabBodyJsonsRef.current);
       }
 
-      serverBodyRevRef.current = textRevision
-      if (storageRevision != null && storageRevision > storageRevisionRef.current) {
-        storageRevisionRef.current = storageRevision
+      serverBodyRevRef.current = textRevision;
+      if (
+        storageRevision != null &&
+        storageRevision > storageRevisionRef.current
+      ) {
+        storageRevisionRef.current = storageRevision;
       }
     },
     [],
-  )
+  );
 
   const applyRemoteBodyIfSteady = useCallback(
     async (hintRev: number | null, embeddedJson: Json | null | undefined) => {
-      if (!cloudDocumentId || !user?.id) return
+      if (!cloudDocumentId || !user?.id) return;
 
-      let tr = hintRev
-      let json = embeddedJson
+      let tr = hintRev;
+      let json = embeddedJson;
 
       if (tr == null || json === undefined) {
         const { data, error } = await supabase
-          .from('documents')
-          .select('doc_body_json, text_sync_revision')
-          .eq('id', cloudDocumentId)
-          .eq('owner_id', user.id)
-          .maybeSingle()
-        if (error || !data) return
-        tr = asRevision(data.text_sync_revision)
-        if (tr == null) return
-        json = (data.doc_body_json ?? null) as Json | null
+          .from("documents")
+          .select("doc_body_json, text_sync_revision")
+          .eq("id", cloudDocumentId)
+          .eq("owner_id", user.id)
+          .maybeSingle();
+        if (error || !data) return;
+        tr = asRevision(data.text_sync_revision);
+        if (tr == null) return;
+        json = (data.doc_body_json ?? null) as Json | null;
       }
 
-      if (tr == null || !Number.isFinite(tr) || tr <= serverBodyRevRef.current) return
+      if (tr == null || !Number.isFinite(tr) || tr <= serverBodyRevRef.current)
+        return;
 
-      const doc = documentFromSyncedBodyJson(json as Json)
-      if (!doc) return
-      loadSyncedBodyDocument(doc, tr)
+      const doc = documentFromSyncedBodyJson(json as Json);
+      if (!doc) return;
+      loadSyncedBodyDocument(doc, tr);
     },
     [cloudDocumentId, user, loadSyncedBodyDocument],
-  )
+  );
 
   const applyDocumentRowSnapshot = useCallback(
     (row: {
-      storage_revision?: unknown
-      text_sync_revision?: unknown
-      doc_body_json?: unknown
+      storage_revision?: unknown;
+      text_sync_revision?: unknown;
+      doc_body_json?: unknown;
     }) => {
-      const sr = asRevision(row.storage_revision)
-      const tr = asRevision(row.text_sync_revision)
-      if (tr == null || tr <= serverBodyRevRef.current) return false
+      const sr = asRevision(row.storage_revision);
+      const tr = asRevision(row.text_sync_revision);
+      if (tr == null || tr <= serverBodyRevRef.current) return false;
 
-      const doc = documentFromSyncedBodyJson((row.doc_body_json ?? null) as Json)
-      if (!doc) return false
-      loadSyncedBodyDocument(doc, tr, sr)
-      return true
+      const doc = documentFromSyncedBodyJson(
+        (row.doc_body_json ?? null) as Json,
+      );
+      if (!doc) return false;
+      loadSyncedBodyDocument(doc, tr, sr);
+      return true;
     },
     [loadSyncedBodyDocument],
-  )
+  );
 
   const schedulePlaintextSync = useCallback(() => {
-    if (!cloudDocumentId || !user?.id) return
-    if (plaintextTimerRef.current) clearTimeout(plaintextTimerRef.current)
+    if (!cloudDocumentId || !user?.id) return;
+    if (plaintextTimerRef.current) clearTimeout(plaintextTimerRef.current);
     plaintextTimerRef.current = setTimeout(() => {
-      plaintextTimerRef.current = null
-      void runDocumentBodySync()
-    }, 280)
-  }, [cloudDocumentId, user?.id, runDocumentBodySync])
+      plaintextTimerRef.current = null;
+      void runDocumentBodySync();
+    }, 280);
+  }, [cloudDocumentId, user?.id, runDocumentBodySync]);
 
   useEffect(() => {
-    didPostHydratePlaintextRef.current = false
-  }, [cloudDocumentId])
+    didPostHydratePlaintextRef.current = false;
+  }, [cloudDocumentId]);
 
   useEffect(() => {
-    if (!cloudHydrated) didPostHydratePlaintextRef.current = false
-  }, [cloudHydrated])
+    if (!cloudHydrated) didPostHydratePlaintextRef.current = false;
+  }, [cloudHydrated]);
 
   useEffect(() => {
-    if (!cloudHydrated || !cloudMode || !cloudDocumentId || !user?.id) return
-    if (didPostHydratePlaintextRef.current) return
-    didPostHydratePlaintextRef.current = true
+    if (!cloudHydrated || !cloudMode || !cloudDocumentId || !user?.id) return;
+    if (didPostHydratePlaintextRef.current) return;
+    didPostHydratePlaintextRef.current = true;
     const id = window.setTimeout(() => {
-      void runDocumentBodySync()
-    }, 450)
-    return () => clearTimeout(id)
+      void runDocumentBodySync();
+    }, 450);
+    return () => clearTimeout(id);
   }, [
     cloudHydrated,
     cloudMode,
     cloudDocumentId,
     user?.id,
     runDocumentBodySync,
-  ])
+  ]);
 
   const applyRemoteStorageBuffer = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return
-    if (remoteApplyInFlightRef.current) return
-    remoteApplyInFlightRef.current = true
+    if (!cloudDocumentId || !user?.id) return;
+    if (remoteApplyInFlightRef.current) return;
+    remoteApplyInFlightRef.current = true;
     try {
-      const path = `${user.id}/${cloudDocumentId}.docx`
+      const path = `${user.id}/${cloudDocumentId}.docx`;
       const { data: blob, error } = await supabase.storage
-        .from('documents')
-        .download(path)
-      if (error || !blob) return
-      const ab = await blob.arrayBuffer()
+        .from("documents")
+        .download(path);
+      if (error || !blob) return;
+      const ab = await blob.arrayBuffer();
       await writeCloudDraft(user.id, cloudDocumentId, ab, {
         storageRevision: storageRevisionRef.current,
-      }).catch(() => {})
-      const ref = editorRef.current
+      }).catch(() => {});
+      const ref = editorRef.current;
       if (ref) {
-        setCloudSeedDocument(null)
-        ignoreEditorChangeRef.current = true
-        await ref.loadDocumentBuffer(ab)
-        setCloudEditorMountKey((k) => k + 1)
-        bodyDirtyRef.current = false
+        setCloudSeedDocument(null);
+        ignoreEditorChangeRef.current = true;
+        await ref.loadDocumentBuffer(ab);
+        setCloudEditorMountKey((k) => k + 1);
+        bodyDirtyRef.current = false;
       }
     } finally {
-      remoteApplyInFlightRef.current = false
+      remoteApplyInFlightRef.current = false;
     }
-  }, [cloudDocumentId, user?.id])
+  }, [cloudDocumentId, user?.id]);
 
   const resyncEditorIfServerAhead = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return
+    if (!cloudDocumentId || !user?.id) return;
     const { data, error } = await supabase
-      .from('documents')
-      .select('storage_revision, text_sync_revision, doc_body_json')
-      .eq('id', cloudDocumentId)
-      .eq('owner_id', user.id)
-      .maybeSingle()
-    if (error || !data) return
-    if (applyDocumentRowSnapshot(data)) return
+      .from("documents")
+      .select("storage_revision, text_sync_revision, doc_body_json")
+      .eq("id", cloudDocumentId)
+      .eq("owner_id", user.id)
+      .maybeSingle();
+    if (error || !data) return;
+    if (applyDocumentRowSnapshot(data)) return;
 
-    const sr = asRevision(data.storage_revision)
-    const tr = asRevision(data.text_sync_revision)
-    const bodyJson = (data.doc_body_json ?? null) as Json | null
+    const sr = asRevision(data.storage_revision);
+    const tr = asRevision(data.text_sync_revision);
+    const bodyJson = (data.doc_body_json ?? null) as Json | null;
     if (sr != null && sr > storageRevisionRef.current) {
-      storageRevisionRef.current = sr
-      await applyRemoteStorageBuffer()
-      if (tr != null) serverBodyRevRef.current = tr
-      return
+      storageRevisionRef.current = sr;
+      await applyRemoteStorageBuffer();
+      if (tr != null) serverBodyRevRef.current = tr;
+      return;
     }
 
     if (tr != null && tr > serverBodyRevRef.current) {
-      await applyRemoteBodyIfSteady(tr, bodyJson ?? undefined)
+      await applyRemoteBodyIfSteady(tr, bodyJson ?? undefined);
     }
   }, [
     cloudDocumentId,
@@ -751,66 +783,67 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     applyRemoteStorageBuffer,
     applyRemoteBodyIfSteady,
     applyDocumentRowSnapshot,
-  ])
+  ]);
 
   const scheduleResyncFromDb = useCallback(() => {
-    if (dbResyncDebounceRef.current) clearTimeout(dbResyncDebounceRef.current)
+    if (dbResyncDebounceRef.current) clearTimeout(dbResyncDebounceRef.current);
     dbResyncDebounceRef.current = window.setTimeout(() => {
-      dbResyncDebounceRef.current = null
-      void resyncEditorIfServerAhead()
-    }, 16)
-  }, [resyncEditorIfServerAhead])
+      dbResyncDebounceRef.current = null;
+      void resyncEditorIfServerAhead();
+    }, 16);
+  }, [resyncEditorIfServerAhead]);
 
   useEffect(() => {
-    if (saveStatus !== 'saved') return
-    if (saveStatusResetTimerRef.current) clearTimeout(saveStatusResetTimerRef.current)
+    if (saveStatus !== "saved") return;
+    if (saveStatusResetTimerRef.current)
+      clearTimeout(saveStatusResetTimerRef.current);
     saveStatusResetTimerRef.current = window.setTimeout(() => {
-      saveStatusResetTimerRef.current = null
-      setSaveStatus('idle')
-    }, 2200)
+      saveStatusResetTimerRef.current = null;
+      setSaveStatus("idle");
+    }, 2200);
     return () => {
       if (saveStatusResetTimerRef.current) {
-        clearTimeout(saveStatusResetTimerRef.current)
-        saveStatusResetTimerRef.current = null
+        clearTimeout(saveStatusResetTimerRef.current);
+        saveStatusResetTimerRef.current = null;
       }
-    }
-  }, [saveStatus])
+    };
+  }, [saveStatus]);
 
   /** Same-origin: other tabs/windows get checkpoint immediately (no Realtime round-trip). */
   useEffect(() => {
     if (
-      typeof BroadcastChannel === 'undefined' ||
+      typeof BroadcastChannel === "undefined" ||
       !cloudDocumentId ||
       !cloudHydrated ||
       !cloudMode
     ) {
-      sameOriginDocChannelRef.current?.close()
-      sameOriginDocChannelRef.current = null
-      return
+      sameOriginDocChannelRef.current?.close();
+      sameOriginDocChannelRef.current = null;
+      return;
     }
-    const bc = new BroadcastChannel(`doc-editor:${cloudDocumentId}`)
-    sameOriginDocChannelRef.current = bc
+    const bc = new BroadcastChannel(`doc-editor:${cloudDocumentId}`);
+    sameOriginDocChannelRef.current = bc;
     bc.onmessage = (ev: MessageEvent) => {
       const data = ev.data as {
-        t?: string
-        src?: string
-        tr?: unknown
-        body?: Json
-      } | null
-      if (!data || data.src === editorSessionId) return
-      if (data.t === 'body_sync') {
-        void applyRemoteBodyIfSteady(asRevision(data.tr), data.body ?? null)
-        return
+        t?: string;
+        src?: string;
+        tr?: unknown;
+        body?: Json;
+      } | null;
+      if (!data || data.src === editorSessionId) return;
+      if (data.t === "body_sync") {
+        void applyRemoteBodyIfSteady(asRevision(data.tr), data.body ?? null);
+        return;
       }
-      if (data.t !== 'checkpoint') return
-      void scheduleResyncFromDb()
-    }
+      if (data.t !== "checkpoint") return;
+      void scheduleResyncFromDb();
+    };
     return () => {
       if (sameOriginDocChannelRef.current === bc) {
-        bc.close()
-        sameOriginDocChannelRef.current = null
+        bc.close();
+        sameOriginDocChannelRef.current = null;
       }
-    }
+    };
   }, [
     cloudDocumentId,
     cloudHydrated,
@@ -818,194 +851,198 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     editorSessionId,
     applyRemoteBodyIfSteady,
     scheduleResyncFromDb,
-  ])
+  ]);
 
   useEffect(() => {
     return () => {
-      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
-      if (plaintextTimerRef.current) clearTimeout(plaintextTimerRef.current)
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (plaintextTimerRef.current) clearTimeout(plaintextTimerRef.current);
       if (cloudWorkspaceSaveTimerRef.current)
-        clearTimeout(cloudWorkspaceSaveTimerRef.current)
-      const pending = pendingTelemetryRef.current
-      pendingTelemetryRef.current = []
-      if (pending.length > 0) void flushEditOperations(supabase, pending)
-    }
-  }, [])
+        clearTimeout(cloudWorkspaceSaveTimerRef.current);
+      const pending = pendingTelemetryRef.current;
+      pendingTelemetryRef.current = [];
+      if (pending.length > 0) void flushEditOperations(supabase, pending);
+    };
+  }, []);
 
   useEffect(() => {
-    if (!cloudDocumentId || !user?.id) return
-    const id = window.setInterval(() => flushTelemetryPending(), 45_000)
-    return () => clearInterval(id)
-  }, [cloudDocumentId, user?.id, flushTelemetryPending])
+    if (!cloudDocumentId || !user?.id) return;
+    const id = window.setInterval(() => flushTelemetryPending(), 45_000);
+    return () => clearInterval(id);
+  }, [cloudDocumentId, user?.id, flushTelemetryPending]);
 
   /* eslint-disable react-hooks/set-state-in-effect -- cloud gate must reset when document id / auth changes */
   useEffect(() => {
     if (!cloudDocumentId) {
-      setCloudHydrated(true)
-      return
+      setCloudHydrated(true);
+      return;
     }
-    if (!user?.id) return
+    if (!user?.id) return;
 
-    setCloudHydrated(false)
-    setTabBuffers({})
-    setTabBodyJsons({})
-    setCloudSeedDocument(null)
+    setCloudHydrated(false);
+    setTabBuffers({});
+    setTabBodyJsons({});
+    setCloudSeedDocument(null);
 
-    let cancelled = false
+    let cancelled = false;
     void (async () => {
       try {
         const { data: row, error } = await supabase
-          .from('documents')
+          .from("documents")
           .select(
-            'id,title,owner_id,updated_at,storage_revision,text_sync_revision,doc_body_json,workspace_json',
+            "id,title,owner_id,updated_at,storage_revision,text_sync_revision,doc_body_json,workspace_json",
           )
-          .eq('id', cloudDocumentId)
-          .maybeSingle()
+          .eq("id", cloudDocumentId)
+          .maybeSingle();
 
-        if (cancelled) return
+        if (cancelled) return;
         if (error || !row || row.owner_id !== user.id) {
-          navigate('/', { replace: true })
-          return
+          navigate("/", { replace: true });
+          return;
         }
-        storageRevisionRef.current = asRevision(row.storage_revision) ?? 0
+        storageRevisionRef.current = asRevision(row.storage_revision) ?? 0;
         serverBodyRevRef.current =
           asRevision(
             (row as { text_sync_revision?: unknown }).text_sync_revision,
-          ) ?? 0
-        bodyDirtyRef.current = false
-        setDocumentTitle(row.title)
+          ) ?? 0;
+        bodyDirtyRef.current = false;
+        setDocumentTitle(row.title);
 
-        const serverRev = asRevision(row.storage_revision) ?? 0
+        const serverRev = asRevision(row.storage_revision) ?? 0;
 
-        let draft: Awaited<ReturnType<typeof readCloudDraft>> = null
+        let draft: Awaited<ReturnType<typeof readCloudDraft>> = null;
         try {
-          draft = await readCloudDraft(user.id, cloudDocumentId)
+          draft = await readCloudDraft(user.id, cloudDocumentId);
         } catch (e) {
-          console.warn('readCloudDraft:', e)
+          console.warn("readCloudDraft:", e);
         }
 
-        const path = `${user.id}/${cloudDocumentId}.docx`
+        const path = `${user.id}/${cloudDocumentId}.docx`;
         const { data: blob, error: dlErr } = await supabase.storage
-          .from('documents')
-          .download(path)
+          .from("documents")
+          .download(path);
 
-        if (cancelled) return
+        if (cancelled) return;
 
-        let storageBuf: ArrayBuffer | null = null
-        if (!dlErr && blob) storageBuf = await blob.arrayBuffer()
+        let storageBuf: ArrayBuffer | null = null;
+        if (!dlErr && blob) storageBuf = await blob.arrayBuffer();
 
         const workspace = parseCloudWorkspace(
           (row as { workspace_json?: Json | null }).workspace_json ?? null,
-        )
+        );
         if (workspace) {
-          tabsRef.current = workspace.tabs
-          activeIdRef.current = workspace.activeId
-          tabBodyJsonsRef.current = workspace.tabBodies
-          setTabs(workspace.tabs)
-          setActiveId(workspace.activeId)
-          setTabBodyJsons(workspace.tabBodies)
+          tabsRef.current = workspace.tabs;
+          activeIdRef.current = workspace.activeId;
+          tabBodyJsonsRef.current = workspace.tabBodies;
+          setTabs(workspace.tabs);
+          setActiveId(workspace.activeId);
+          setTabBodyJsons(workspace.tabBodies);
         }
 
-        const tid = workspace?.activeId ?? activeIdRef.current
+        const tid = workspace?.activeId ?? activeIdRef.current;
         const bodyJson =
           workspace?.tabBodies?.[tid] ??
-          (row as { doc_body_json: Json | null }).doc_body_json
-        const jsonDoc = documentFromSyncedBodyJson(bodyJson)
+          (row as { doc_body_json: Json | null }).doc_body_json;
+        const jsonDoc = documentFromSyncedBodyJson(bodyJson);
 
         /** Prefer DB JSON (matches AI report); else Storage `.docx`; else IDB draft. */
         if (jsonDoc) {
-          currentCommentsRef.current = (jsonDoc.package.document.comments ?? []) as Comment[]
-          tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [tid]: bodyJson }
-          setTabBodyJsons(tabBodyJsonsRef.current)
+          currentCommentsRef.current = (jsonDoc.package.document.comments ??
+            []) as Comment[];
+          tabBodyJsonsRef.current = {
+            ...tabBodyJsonsRef.current,
+            [tid]: bodyJson,
+          };
+          setTabBodyJsons(tabBodyJsonsRef.current);
           setTabBuffers((prev) => {
-            if (prev[tid] === undefined) return prev
-            const next = { ...prev }
-            delete next[tid]
-            return next
-          })
-          setCloudSeedDocument(jsonDoc)
+            if (prev[tid] === undefined) return prev;
+            const next = { ...prev };
+            delete next[tid];
+            return next;
+          });
+          setCloudSeedDocument(jsonDoc);
         } else {
-          let chosen: ArrayBuffer | null = null
-          if (storageBuf) chosen = storageBuf
-          else if (draft) chosen = draft.buffer
+          let chosen: ArrayBuffer | null = null;
+          if (storageBuf) chosen = storageBuf;
+          else if (draft) chosen = draft.buffer;
 
           if (chosen) {
-            setTabBuffers((prev) => ({ ...prev, [tid]: chosen }))
+            setTabBuffers((prev) => ({ ...prev, [tid]: chosen }));
             await writeCloudDraft(user.id, cloudDocumentId, chosen, {
               storageRevision: serverRev,
-            }).catch(() => {})
-            setCloudSeedDocument(null)
+            }).catch(() => {});
+            setCloudSeedDocument(null);
           } else {
-            setCloudSeedDocument(null)
+            setCloudSeedDocument(null);
           }
         }
       } finally {
         if (!cancelled) {
-          setCloudEditorMountKey((k) => k + 1)
-          setCloudHydrated(true)
+          setCloudEditorMountKey((k) => k + 1);
+          setCloudHydrated(true);
         }
       }
-    })()
+    })();
     return () => {
-      cancelled = true
-    }
-  }, [cloudDocumentId, user, navigate])
+      cancelled = true;
+    };
+  }, [cloudDocumentId, user, navigate]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    if (!cloudDocumentId || !user?.id || !cloudHydrated) return
+    if (!cloudDocumentId || !user?.id || !cloudHydrated) return;
     const t = window.setTimeout(() => {
       void (async () => {
         const { error } = await supabase
-          .from('documents')
+          .from("documents")
           .update({ title: documentTitle })
-          .eq('id', cloudDocumentId)
-          .eq('owner_id', user.id)
+          .eq("id", cloudDocumentId)
+          .eq("owner_id", user.id);
         if (error) {
-          console.warn('save title:', error.message)
-          setCheckpointError(error.message)
-          setSaveStatus('error')
+          console.warn("save title:", error.message);
+          setCheckpointError(error.message);
+          setSaveStatus("error");
         } else {
-          setCheckpointError(null)
-          setSaveStatus('saved')
+          setCheckpointError(null);
+          setSaveStatus("saved");
         }
-      })()
-    }, 700)
-    return () => clearTimeout(t)
-  }, [documentTitle, cloudDocumentId, user, cloudHydrated])
+      })();
+    }, 700);
+    return () => clearTimeout(t);
+  }, [documentTitle, cloudDocumentId, user, cloudHydrated]);
 
   useEffect(() => {
-    if (!cloudHydrated || !cloudMode) return
-    const t = window.setTimeout(() => void runCloudCheckpoint(), 90)
-    return () => clearTimeout(t)
-  }, [cloudHydrated, cloudMode, runCloudCheckpoint])
+    if (!cloudHydrated || !cloudMode) return;
+    const t = window.setTimeout(() => void runCloudCheckpoint(), 90);
+    return () => clearTimeout(t);
+  }, [cloudHydrated, cloudMode, runCloudCheckpoint]);
 
   useEffect(() => {
     const onHidden = () => {
-      if (document.visibilityState !== 'hidden') return
-      flushTelemetryPending()
+      if (document.visibilityState !== "hidden") return;
+      flushTelemetryPending();
       if (cloudMode) {
-        rememberActiveTabBodyJson()
-        void persistCloudWorkspace()
-        void persistLocalDraft()
-        void runCloudCheckpoint()
+        rememberActiveTabBodyJson();
+        void persistCloudWorkspace();
+        void persistLocalDraft();
+        void runCloudCheckpoint();
       }
-    }
+    };
     const onPageHide = () => {
-      flushTelemetryPending()
+      flushTelemetryPending();
       if (cloudMode) {
-        rememberActiveTabBodyJson()
-        void persistCloudWorkspace()
-        void persistLocalDraft()
-        void runCloudCheckpoint()
+        rememberActiveTabBodyJson();
+        void persistCloudWorkspace();
+        void persistLocalDraft();
+        void runCloudCheckpoint();
       }
-    }
-    document.addEventListener('visibilitychange', onHidden)
-    window.addEventListener('pagehide', onPageHide)
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      document.removeEventListener('visibilitychange', onHidden)
-      window.removeEventListener('pagehide', onPageHide)
-    }
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onPageHide);
+    };
   }, [
     cloudMode,
     runCloudCheckpoint,
@@ -1013,96 +1050,92 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     persistCloudWorkspace,
     rememberActiveTabBodyJson,
     flushTelemetryPending,
-  ])
+  ]);
 
   useEffect(() => {
-    if (!cloudMode || !cloudHydrated || !cloudDocumentId || !user?.id) return
+    if (!cloudMode || !cloudHydrated || !cloudDocumentId || !user?.id) return;
 
-    let presenceInterval: ReturnType<typeof setInterval> | null = null
+    let presenceInterval: ReturnType<typeof setInterval> | null = null;
 
     const ch = supabase
       .channel(`doc-collab:${cloudDocumentId}`, {
         config: { broadcast: { ack: false } },
       })
       .on(
-        'postgres_changes',
+        "postgres_changes",
         {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'documents',
+          event: "UPDATE",
+          schema: "public",
+          table: "documents",
           filter: `id=eq.${cloudDocumentId}`,
         },
         ({ new: row }: { new?: Record<string, unknown> }) => {
-          if (row && applyDocumentRowSnapshot(row)) return
-          void scheduleResyncFromDb()
+          if (row && applyDocumentRowSnapshot(row)) return;
+          void scheduleResyncFromDb();
         },
       )
+      .on("broadcast", { event: "storage_checkpoint" }, () => {
+        void scheduleResyncFromDb();
+      })
       .on(
-        'broadcast',
-        { event: 'storage_checkpoint' },
-        () => {
-          void scheduleResyncFromDb()
-        },
-      )
-      .on(
-        'broadcast',
-        { event: 'presence_ping' },
+        "broadcast",
+        { event: "presence_ping" },
         ({ payload }: { payload?: { src?: string; uid?: string } }) => {
-          const p = payload
-          if (!p?.src || p.src === editorSessionId) return
-          mergePresencePeer({ src: p.src, uid: p.uid, paraId: undefined })
+          const p = payload;
+          if (!p?.src || p.src === editorSessionId) return;
+          mergePresencePeer({ src: p.src, uid: p.uid, paraId: undefined });
         },
       )
       .on(
-        'broadcast',
-        { event: 'cursor_para' },
+        "broadcast",
+        { event: "cursor_para" },
         ({
           payload,
         }: {
-          payload?: { src?: string; uid?: string; paraId?: string | null }
+          payload?: { src?: string; uid?: string; paraId?: string | null };
         }) => {
-          const p = payload
-          if (!p?.src || p.src === editorSessionId) return
+          const p = payload;
+          if (!p?.src || p.src === editorSessionId) return;
           mergePresencePeer({
             src: p.src,
             uid: p.uid,
             paraId: p.paraId ?? null,
-          })
+          });
         },
       )
       .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          broadcastChannelRef.current = ch
+        if (status === "SUBSCRIBED") {
+          broadcastChannelRef.current = ch;
           void ch.send({
-            type: 'broadcast',
-            event: 'presence_ping',
+            type: "broadcast",
+            event: "presence_ping",
             payload: { src: editorSessionId, uid: user.id },
-          })
+          });
           presenceInterval = window.setInterval(() => {
             void ch.send({
-              type: 'broadcast',
-              event: 'presence_ping',
+              type: "broadcast",
+              event: "presence_ping",
               payload: { src: editorSessionId, uid: user.id },
-            })
-            const now = Date.now()
+            });
+            const now = Date.now();
             setLivePresencePeers((prev) =>
               prev.filter((row) => now - row.at < 10_000),
-            )
-          }, 2_000)
+            );
+          }, 2_000);
         }
-        if (status === 'CHANNEL_ERROR')
-          console.warn('doc collab realtime channel error')
-      })
+        if (status === "CHANNEL_ERROR")
+          console.warn("doc collab realtime channel error");
+      });
 
     return () => {
-      if (presenceInterval) clearInterval(presenceInterval)
+      if (presenceInterval) clearInterval(presenceInterval);
       if (dbResyncDebounceRef.current) {
-        clearTimeout(dbResyncDebounceRef.current)
-        dbResyncDebounceRef.current = null
+        clearTimeout(dbResyncDebounceRef.current);
+        dbResyncDebounceRef.current = null;
       }
-      broadcastChannelRef.current = null
-      void supabase.removeChannel(ch)
-    }
+      broadcastChannelRef.current = null;
+      void supabase.removeChannel(ch);
+    };
   }, [
     cloudMode,
     cloudHydrated,
@@ -1112,144 +1145,154 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     applyDocumentRowSnapshot,
     mergePresencePeer,
     editorSessionId,
-  ])
+  ]);
 
   /** Cross-window / missed Realtime: refetch on focus/visibility plus a slow safety net. */
   useEffect(() => {
-    if (!cloudMode || !cloudHydrated || !cloudDocumentId || !user?.id) return
+    if (!cloudMode || !cloudHydrated || !cloudDocumentId || !user?.id) return;
     const tick = () => {
-      if (document.visibilityState === 'visible') void resyncEditorIfServerAhead()
-    }
+      if (document.visibilityState === "visible")
+        void resyncEditorIfServerAhead();
+    };
     const onVisible = () => {
-      if (document.visibilityState !== 'visible') return
-      void resyncEditorIfServerAhead()
-    }
-    const onFocus = () => void resyncEditorIfServerAhead()
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', onFocus)
-    const id = window.setInterval(tick, 60_000)
+      if (document.visibilityState !== "visible") return;
+      void resyncEditorIfServerAhead();
+    };
+    const onFocus = () => void resyncEditorIfServerAhead();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    const id = window.setInterval(tick, 60_000);
     return () => {
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', onFocus)
-      clearInterval(id)
-    }
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      clearInterval(id);
+    };
   }, [
     cloudMode,
     cloudHydrated,
     cloudDocumentId,
     user?.id,
     resyncEditorIfServerAhead,
-  ])
+  ]);
 
   useEffect(() => {
-    document.title = documentTitle
-  }, [documentTitle])
+    document.title = documentTitle;
+  }, [documentTitle]);
+
+  useEffect(() => {
+    if (!appModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAppModal(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [appModal]);
 
   const snapshotOutlineForLeavingTab = useCallback((tabId: string) => {
-    const doc = editorRef.current?.getDocument()
-    if (doc) outlineCacheRef.current[tabId] = buildOutline(doc)
-    else outlineCacheRef.current[tabId] = [...outlineItemsRef.current]
-  }, [])
+    const doc = editorRef.current?.getDocument();
+    if (doc) outlineCacheRef.current[tabId] = buildOutline(doc);
+    else outlineCacheRef.current[tabId] = [...outlineItemsRef.current];
+  }, []);
 
   const syncOutlineSelection = useCallback(() => {
-    const ref = editorRef.current
-    if (!ref) return
-    const paraId = ref.getSelectionInfo()?.paraId ?? null
-    const items = outlineItemsRef.current
+    const ref = editorRef.current;
+    if (!ref) return;
+    const paraId = ref.getSelectionInfo()?.paraId ?? null;
+    const items = outlineItemsRef.current;
     setOutlineActiveParaId(
       paraId && items.some((o) => o.paraId === paraId) ? paraId : null,
-    )
-  }, [])
+    );
+  }, []);
 
   const outlineRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
-  )
+  );
 
   const cancelOutlineRefresh = useCallback(() => {
     if (outlineRefreshTimerRef.current) {
-      clearTimeout(outlineRefreshTimerRef.current)
-      outlineRefreshTimerRef.current = null
+      clearTimeout(outlineRefreshTimerRef.current);
+      outlineRefreshTimerRef.current = null;
     }
-  }, [])
+  }, []);
 
   const scheduleOutlineRefresh = useCallback(
     (doc: Document) => {
-      const tabId = activeIdRef.current
-      cancelOutlineRefresh()
+      const tabId = activeIdRef.current;
+      cancelOutlineRefresh();
       outlineRefreshTimerRef.current = setTimeout(() => {
-        outlineRefreshTimerRef.current = null
-        const items = buildOutline(doc)
-        outlineCacheRef.current[tabId] = items
+        outlineRefreshTimerRef.current = null;
+        const items = buildOutline(doc);
+        outlineCacheRef.current[tabId] = items;
         if (tabId === activeIdRef.current) {
-          setOutlineItems(items)
-          queueMicrotask(() => syncOutlineSelection())
+          setOutlineItems(items);
+          queueMicrotask(() => syncOutlineSelection());
         }
-      }, 120)
+      }, 120);
     },
     [cancelOutlineRefresh, syncOutlineSelection],
-  )
+  );
 
-  useEffect(() => () => cancelOutlineRefresh(), [cancelOutlineRefresh])
+  useEffect(() => () => cancelOutlineRefresh(), [cancelOutlineRefresh]);
 
   useEffect(() => {
-    let cancelled = false
-    let attempts = 0
+    let cancelled = false;
+    let attempts = 0;
     const trySync = () => {
-      if (cancelled) return
-      attempts += 1
-      const doc = editorRef.current?.getDocument()
+      if (cancelled) return;
+      attempts += 1;
+      const doc = editorRef.current?.getDocument();
       if (doc) {
-        const items = buildOutline(doc)
-        outlineCacheRef.current[activeId] = items
-        setOutlineItems(items)
-        queueMicrotask(() => syncOutlineSelection())
-        return
+        const items = buildOutline(doc);
+        outlineCacheRef.current[activeId] = items;
+        setOutlineItems(items);
+        queueMicrotask(() => syncOutlineSelection());
+        return;
       }
-      if (attempts < 40) requestAnimationFrame(trySync)
-    }
-    const frame = requestAnimationFrame(trySync)
+      if (attempts < 40) requestAnimationFrame(trySync);
+    };
+    const frame = requestAnimationFrame(trySync);
     return () => {
-      cancelled = true
-      cancelAnimationFrame(frame)
-    }
-  }, [activeId, syncOutlineSelection])
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [activeId, syncOutlineSelection]);
 
   const handleOutlineSelect = useCallback((paraId: string) => {
-    editorRef.current?.scrollToParaId(paraId)
-    editorRef.current?.focus()
-  }, [])
+    editorRef.current?.scrollToParaId(paraId);
+    editorRef.current?.focus();
+  }, []);
 
   const flushActiveTab = useCallback(async () => {
-    const ref = editorRef.current
-    const id = activeIdRef.current
-    if (!ref) return
-    const buf = await saveFullDocumentWhenReady(ref)
+    const ref = editorRef.current;
+    const id = activeIdRef.current;
+    if (!ref) return;
+    const buf = await saveFullDocumentWhenReady(ref);
     if (buf) {
-      setTabBuffers((prev) => ({ ...prev, [id]: buf }))
+      setTabBuffers((prev) => ({ ...prev, [id]: buf }));
     }
-  }, [])
+  }, []);
 
   const handleEditorChange = useCallback(
     (doc: Document) => {
       if (ignoreEditorChangeRef.current) {
-        ignoreEditorChangeRef.current = false
-        return
+        ignoreEditorChangeRef.current = false;
+        return;
       }
-      if (cloudMode) bodyDirtyRef.current = true
-      scheduleOutlineRefresh(doc)
+      if (cloudMode) bodyDirtyRef.current = true;
+      scheduleOutlineRefresh(doc);
       if (cloudMode) {
-        const body = snapshotDocumentBodyJson(doc)
+        const body = snapshotDocumentBodyJson(doc);
         if (body) {
           tabBodyJsonsRef.current = {
             ...tabBodyJsonsRef.current,
             [activeIdRef.current]: body as Json,
-          }
-          setTabBodyJsons(tabBodyJsonsRef.current)
+          };
+          setTabBodyJsons(tabBodyJsonsRef.current);
         }
-        scheduleCloudWorkspaceSave()
-        schedulePlaintextSync()
+        scheduleCloudWorkspaceSave();
+        schedulePlaintextSync();
       }
-      scheduleCloudCheckpoint()
+      scheduleCloudCheckpoint();
     },
     [
       scheduleOutlineRefresh,
@@ -1258,106 +1301,113 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       scheduleCloudWorkspaceSave,
       cloudMode,
     ],
-  )
+  );
 
-  const handleCommentsChange = useCallback((comments: Comment[]) => {
-    currentCommentsRef.current = comments
-    const body = snapshotActiveTabBodyJson()
-    if (body) {
-      tabBodyJsonsRef.current = {
-        ...tabBodyJsonsRef.current,
-        [activeIdRef.current]: body,
+  const handleCommentsChange = useCallback(
+    (comments: Comment[]) => {
+      currentCommentsRef.current = comments;
+      const body = snapshotActiveTabBodyJson();
+      if (body) {
+        tabBodyJsonsRef.current = {
+          ...tabBodyJsonsRef.current,
+          [activeIdRef.current]: body,
+        };
+        setTabBodyJsons(tabBodyJsonsRef.current);
       }
-      setTabBodyJsons(tabBodyJsonsRef.current)
-    }
-    if (!cloudMode) return
-    scheduleCloudCheckpoint()
-    scheduleCloudWorkspaceSave()
-  }, [
-    cloudMode,
-    snapshotActiveTabBodyJson,
-    scheduleCloudCheckpoint,
-    scheduleCloudWorkspaceSave,
-  ])
+      if (!cloudMode) return;
+      scheduleCloudCheckpoint();
+      scheduleCloudWorkspaceSave();
+    },
+    [
+      cloudMode,
+      snapshotActiveTabBodyJson,
+      scheduleCloudCheckpoint,
+      scheduleCloudWorkspaceSave,
+    ],
+  );
 
   const saveDocx = useCallback(async () => {
-    const ref = editorRef.current
-    const id = activeIdRef.current
-    if (!ref) return
-    const buf = await saveFullDocumentWhenReady(ref)
-    if (!buf) return
-    setTabBuffers((prev) => ({ ...prev, [id]: buf }))
+    const ref = editorRef.current;
+    const id = activeIdRef.current;
+    if (!ref) return;
+    const buf = await saveFullDocumentWhenReady(ref);
+    if (!buf) return;
+    setTabBuffers((prev) => ({ ...prev, [id]: buf }));
     const blob = new Blob([buf], {
-      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    })
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
     const safe =
-      documentTitle.replace(/[/\\?%*:|"<>]/g, '-').trim() || 'Untitled document'
-    const filename = safe.toLowerCase().endsWith('.docx')
+      documentTitle.replace(/[/\\?%*:|"<>]/g, "-").trim() ||
+      "Untitled document";
+    const filename = safe.toLowerCase().endsWith(".docx")
       ? safe
-      : `${safe}.docx`
-    const a = document.createElement('a')
-    const url = URL.createObjectURL(blob)
-    a.href = url
-    a.download = filename
-    a.click()
-    URL.revokeObjectURL(url)
-  }, [documentTitle])
+      : `${safe}.docx`;
+    const a = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [documentTitle]);
 
   const uploadDocx = useCallback(() => {
-    const input = document.createElement('input')
-    input.type = 'file'
+    const input = document.createElement("input");
+    input.type = "file";
     input.accept =
-      '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     input.onchange = async () => {
-      const file = input.files?.[0]
-      if (!file || !editorRef.current) return
-      await editorRef.current.loadDocumentBuffer(await file.arrayBuffer())
+      const file = input.files?.[0];
+      if (!file || !editorRef.current) return;
+      await editorRef.current.loadDocumentBuffer(await file.arrayBuffer());
       const stem =
-        file.name.replace(/\.docx$/i, '').trim() || 'Untitled document'
-      const aid = activeIdRef.current
-      setDocumentTitle(stem)
-      const buf = await saveFullDocumentWhenReady(editorRef.current)
-      if (buf) setTabBuffers((prev) => ({ ...prev, [aid]: buf }))
-    }
-    input.click()
-  }, [])
+        file.name.replace(/\.docx$/i, "").trim() || "Untitled document";
+      const aid = activeIdRef.current;
+      setDocumentTitle(stem);
+      const buf = await saveFullDocumentWhenReady(editorRef.current);
+      if (buf) setTabBuffers((prev) => ({ ...prev, [aid]: buf }));
+    };
+    input.click();
+  }, []);
 
   const resetWorkspace = useCallback(() => {
-    if (cloudMode) return
-    cancelOutlineRefresh()
-    outlineCacheRef.current = {}
-    const id = newTabId()
-    setTabs([{ id, label: 'Tab 1' }])
-    setDocumentTitle('Untitled document')
-    setTabBuffers({})
-    setOutlineItems([])
-    setOutlineActiveParaId(null)
-    setActiveId(id)
-  }, [cancelOutlineRefresh, cloudMode])
+    if (cloudMode) return;
+    cancelOutlineRefresh();
+    outlineCacheRef.current = {};
+    const id = newTabId();
+    setTabs([{ id, label: "Tab 1" }]);
+    setDocumentTitle("Untitled document");
+    setTabBuffers({});
+    setOutlineItems([]);
+    setOutlineActiveParaId(null);
+    setActiveId(id);
+  }, [cancelOutlineRefresh, cloudMode]);
 
   const addTab = useCallback(async () => {
-    if (cloudMode) rememberActiveTabBodyJson()
-    else await flushActiveTab()
-    cancelOutlineRefresh()
-    snapshotOutlineForLeavingTab(activeIdRef.current)
-    const id = newTabId()
-    const blankDoc = createEmptyDocument()
-    const blankBody = snapshotDocumentBodyJson(blankDoc) as Json | null
-    outlineCacheRef.current[id] = []
-    setOutlineActiveParaId(null)
-    const nextTabs = [...tabsRef.current, { id, label: `Tab ${tabsRef.current.length + 1}` }]
-    tabsRef.current = nextTabs
-    activeIdRef.current = id
-    setTabs(nextTabs)
-    setActiveId(id)
-    setOutlineItems([])
+    if (cloudMode) rememberActiveTabBodyJson();
+    else await flushActiveTab();
+    cancelOutlineRefresh();
+    snapshotOutlineForLeavingTab(activeIdRef.current);
+    const id = newTabId();
+    const blankDoc = createEmptyDocument();
+    const blankBody = snapshotDocumentBodyJson(blankDoc) as Json | null;
+    outlineCacheRef.current[id] = [];
+    setOutlineActiveParaId(null);
+    const nextTabs = [
+      ...tabsRef.current,
+      { id, label: `Tab ${tabsRef.current.length + 1}` },
+    ];
+    tabsRef.current = nextTabs;
+    activeIdRef.current = id;
+    setTabs(nextTabs);
+    setActiveId(id);
+    setOutlineItems([]);
     if (cloudMode) {
-      tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [id]: blankBody }
-      currentCommentsRef.current = []
-      setTabBodyJsons(tabBodyJsonsRef.current)
-      setCloudSeedDocument(blankDoc)
-      setCloudEditorMountKey((k) => k + 1)
-      scheduleCloudWorkspaceSave()
+      tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [id]: blankBody };
+      currentCommentsRef.current = [];
+      setTabBodyJsons(tabBodyJsonsRef.current);
+      setCloudSeedDocument(blankDoc);
+      setCloudEditorMountKey((k) => k + 1);
+      scheduleCloudWorkspaceSave();
     }
   }, [
     flushActiveTab,
@@ -1366,31 +1416,34 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudMode,
     rememberActiveTabBodyJson,
     scheduleCloudWorkspaceSave,
-  ])
+  ]);
 
   const selectTab = useCallback(
     async (id: string) => {
-      if (id === activeIdRef.current) return
-      if (cloudMode) rememberActiveTabBodyJson()
-      else await flushActiveTab()
-      cancelOutlineRefresh()
-      snapshotOutlineForLeavingTab(activeIdRef.current)
-      setOutlineActiveParaId(null)
-      activeIdRef.current = id
-      setActiveId(id)
-      setOutlineItems([...(outlineCacheRef.current[id] ?? [])])
+      if (id === activeIdRef.current) return;
+      if (cloudMode) rememberActiveTabBodyJson();
+      else await flushActiveTab();
+      cancelOutlineRefresh();
+      snapshotOutlineForLeavingTab(activeIdRef.current);
+      setOutlineActiveParaId(null);
+      activeIdRef.current = id;
+      setActiveId(id);
+      setOutlineItems([...(outlineCacheRef.current[id] ?? [])]);
       if (cloudMode) {
-        const doc = documentFromSyncedBodyJson(tabBodyJsonsRef.current[id] ?? null)
-        currentCommentsRef.current = (doc?.package.document.comments ?? []) as Comment[]
+        const doc = documentFromSyncedBodyJson(
+          tabBodyJsonsRef.current[id] ?? null,
+        );
+        currentCommentsRef.current = (doc?.package.document.comments ??
+          []) as Comment[];
         setTabBuffers((prev) => {
-          if (prev[id] === undefined) return prev
-          const next = { ...prev }
-          delete next[id]
-          return next
-        })
-        setCloudSeedDocument(doc ?? createEmptyDocument())
-        setCloudEditorMountKey((k) => k + 1)
-        scheduleCloudWorkspaceSave()
+          if (prev[id] === undefined) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setCloudSeedDocument(doc ?? createEmptyDocument());
+        setCloudEditorMountKey((k) => k + 1);
+        scheduleCloudWorkspaceSave();
       }
     },
     [
@@ -1401,57 +1454,58 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       rememberActiveTabBodyJson,
       scheduleCloudWorkspaceSave,
     ],
-  )
+  );
 
   const closeTab = useCallback(
     async (id: string) => {
-      if (tabsRef.current.length <= 1) return
-      cancelOutlineRefresh()
-      const wasActive = id === activeIdRef.current
+      if (tabsRef.current.length <= 1) return;
+      cancelOutlineRefresh();
+      const wasActive = id === activeIdRef.current;
       if (wasActive) {
-        if (cloudMode) rememberActiveTabBodyJson()
-        else await flushActiveTab()
-        snapshotOutlineForLeavingTab(id)
+        if (cloudMode) rememberActiveTabBodyJson();
+        else await flushActiveTab();
+        snapshotOutlineForLeavingTab(id);
       }
-      delete outlineCacheRef.current[id]
+      delete outlineCacheRef.current[id];
 
-      const nextTabs = tabsRef.current.filter((t) => t.id !== id)
-      const fallbackId = nextTabs[0]?.id
-      tabsRef.current = nextTabs
-      setTabs(nextTabs)
+      const nextTabs = tabsRef.current.filter((t) => t.id !== id);
+      const fallbackId = nextTabs[0]?.id;
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
       setTabBuffers((prev) => {
-        const next = { ...prev }
-        delete next[id]
-        return next
-      })
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       if (cloudMode) {
-        const nextBodies = { ...tabBodyJsonsRef.current }
-        delete nextBodies[id]
-        tabBodyJsonsRef.current = nextBodies
-        setTabBodyJsons(nextBodies)
+        const nextBodies = { ...tabBodyJsonsRef.current };
+        delete nextBodies[id];
+        tabBodyJsonsRef.current = nextBodies;
+        setTabBodyJsons(nextBodies);
       }
 
       if (wasActive && fallbackId) {
-        activeIdRef.current = fallbackId
-        setActiveId(fallbackId)
-        setOutlineItems([...(outlineCacheRef.current[fallbackId] ?? [])])
-        setOutlineActiveParaId(null)
+        activeIdRef.current = fallbackId;
+        setActiveId(fallbackId);
+        setOutlineItems([...(outlineCacheRef.current[fallbackId] ?? [])]);
+        setOutlineActiveParaId(null);
         if (cloudMode) {
           const doc = documentFromSyncedBodyJson(
             tabBodyJsonsRef.current[fallbackId] ?? null,
-          )
-          currentCommentsRef.current = (doc?.package.document.comments ?? []) as Comment[]
+          );
+          currentCommentsRef.current = (doc?.package.document.comments ??
+            []) as Comment[];
           setTabBuffers((prev) => {
-            if (prev[fallbackId] === undefined) return prev
-            const next = { ...prev }
-            delete next[fallbackId]
-            return next
-          })
-          setCloudSeedDocument(doc ?? createEmptyDocument())
-          setCloudEditorMountKey((k) => k + 1)
+            if (prev[fallbackId] === undefined) return prev;
+            const next = { ...prev };
+            delete next[fallbackId];
+            return next;
+          });
+          setCloudSeedDocument(doc ?? createEmptyDocument());
+          setCloudEditorMountKey((k) => k + 1);
         }
       }
-      if (cloudMode) scheduleCloudWorkspaceSave()
+      if (cloudMode) scheduleCloudWorkspaceSave();
     },
     [
       flushActiveTab,
@@ -1461,110 +1515,171 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       rememberActiveTabBodyJson,
       scheduleCloudWorkspaceSave,
     ],
-  )
+  );
 
-  const renameTab = useCallback((id: string, label: string) => {
-    const next = tabsRef.current.map((t) => (t.id === id ? { ...t, label } : t))
-    tabsRef.current = next
-    setTabs(next)
-    if (cloudMode) scheduleCloudWorkspaceSave()
-  }, [cloudMode, scheduleCloudWorkspaceSave])
+  const renameTab = useCallback(
+    (id: string, label: string) => {
+      const next = tabsRef.current.map((t) =>
+        t.id === id ? { ...t, label } : t,
+      );
+      tabsRef.current = next;
+      setTabs(next);
+      if (cloudMode) scheduleCloudWorkspaceSave();
+    },
+    [cloudMode, scheduleCloudWorkspaceSave],
+  );
 
   const showWordCount = useCallback(() => {
-    const pm = editorRef.current?.getEditorRef()?.getState()
-    const text = pm?.doc.textContent ?? ''
-    const words = text.trim() ? text.trim().split(/\s+/).length : 0
-    window.alert(`Approximate word count: ${words}\nCharacters: ${text.length}`)
-  }, [])
+    const pm = editorRef.current?.getEditorRef()?.getState();
+    const text = pm?.doc.textContent ?? "";
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    setAppModal({
+      title: "Word Count",
+      body: (
+        <div className="docs-app-modal__stats">
+          <div>
+            <span className="docs-app-modal__stat-value">{words}</span>
+            <span className="docs-app-modal__stat-label">
+              Approximate words
+            </span>
+          </div>
+          <div>
+            <span className="docs-app-modal__stat-value">{text.length}</span>
+            <span className="docs-app-modal__stat-label">Characters</span>
+          </div>
+        </div>
+      ),
+    });
+  }, []);
 
   const showShortcutHelp = useCallback(() => {
-    window.alert(
-      'Keyboard shortcuts:\n\n• ⌘/Ctrl+S — Save active tab as .docx\n• ⌘/Ctrl+N — New workspace (one blank tab)\n• ⇧F11 — New tab\n• ⌘/Ctrl+⇧C — Word count\n• ⌘/Ctrl+⇧/ — This help\n\nTyping shortcuts (body text):\n• * then Space, + then Space, or - then Space → bullet list\n• digits + . then Space (e.g. 1. ) → numbered list\n• -- then Space → en dash (–)\n• --- then Space → em dash (—)\n• --> → arrow (→)\n\nThe outline under the active tab lists headings (Heading 1–9 styles). Click a heading to jump.',
-    )
-  }, [])
+    setAppModal({
+      title: "Keyboard Shortcuts",
+      body: (
+        <div className="docs-app-modal__shortcut-grid">
+          <h3>Keyboard</h3>
+          <p>
+            <kbd>⌘/Ctrl</kbd> + <kbd>S</kbd> Save active tab as .docx
+          </p>
+          <p>
+            <kbd>⌘/Ctrl</kbd> + <kbd>N</kbd> New workspace
+          </p>
+          <p>
+            <kbd>⇧</kbd> + <kbd>F11</kbd> New tab
+          </p>
+          <p>
+            <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>C</kbd> Word count
+          </p>
+          <p>
+            <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>/</kbd> This help
+          </p>
+
+          <h3>Typing Shortcuts</h3>
+          <p>
+            <code>*</code>, <code>+</code>, or <code>-</code> then Space creates
+            a bullet list.
+          </p>
+          <p>
+            Digits + <code>.</code> then Space creates a numbered list.
+          </p>
+          <p>
+            <code>--</code> then Space creates an en dash.
+          </p>
+          <p>
+            <code>---</code> then Space creates an em dash.
+          </p>
+          <p>
+            <code>--&gt;</code> creates an arrow.
+          </p>
+
+          <h3>Outline</h3>
+          <p>
+            The outline lists Heading 1-9 styles in the active tab. Click a
+            heading to jump.
+          </p>
+        </div>
+      ),
+      confirmLabel: "Done",
+    });
+  }, []);
 
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get('tab')
-    if (q && tabsRef.current.some((t) => t.id === q)) setActiveId(q)
-  }, [])
+    const q = new URLSearchParams(window.location.search).get("tab");
+    if (q && tabsRef.current.some((t) => t.id === q)) setActiveId(q);
+  }, []);
 
   useEffect(() => {
-    const u = new URL(window.location.href)
-    u.searchParams.set('tab', activeId)
-    window.history.replaceState(null, '', u.toString())
-  }, [activeId])
+    const u = new URL(window.location.href);
+    u.searchParams.set("tab", activeId);
+    window.history.replaceState(null, "", u.toString());
+  }, [activeId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat) return
+      if (e.repeat) return;
 
-      if (e.key === 'F11' && e.shiftKey) {
-        e.preventDefault()
-        void addTab()
-        return
+      if (e.key === "F11" && e.shiftKey) {
+        e.preventDefault();
+        void addTab();
+        return;
       }
 
-      if (!(e.metaKey || e.ctrlKey)) return
+      if (!(e.metaKey || e.ctrlKey)) return;
 
-      const k = e.key.toLowerCase()
+      const k = e.key.toLowerCase();
 
-      if (k === 's') {
-        e.preventDefault()
-        void saveDocx()
-        return
+      if (k === "s") {
+        e.preventDefault();
+        void saveDocx();
+        return;
       }
 
-      if (k === 'n') {
-        e.preventDefault()
-        resetWorkspace()
-        return
+      if (k === "n") {
+        e.preventDefault();
+        resetWorkspace();
+        return;
       }
 
-      if (e.shiftKey && k === 'c') {
-        e.preventDefault()
-        showWordCount()
-        return
+      if (e.shiftKey && k === "c") {
+        e.preventDefault();
+        showWordCount();
+        return;
       }
 
-      if (e.shiftKey && (e.key === '?' || e.key === '/')) {
-        e.preventDefault()
-        showShortcutHelp()
-        return
+      if (e.shiftKey && (e.key === "?" || e.key === "/")) {
+        e.preventDefault();
+        showShortcutHelp();
+        return;
       }
-    }
+    };
 
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [addTab, resetWorkspace, saveDocx, showShortcutHelp, showWordCount])
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [addTab, resetWorkspace, saveDocx, showShortcutHelp, showWordCount]);
 
-  const hasBuffer = tabBuffers[activeId] !== undefined
+  const hasBuffer = tabBuffers[activeId] !== undefined;
   // New schema object when switching to a tab that has no buffer yet (see key={activeId} on DocxEditor).
   // eslint-disable-next-line react-hooks/exhaustive-deps -- deps deliberately only activeId
-  const emptySeed = useMemo(() => createEmptyDocument(), [activeId])
+  const emptySeed = useMemo(() => createEmptyDocument(), [activeId]);
 
   const saveStatusLabel =
-    saveStatus === 'saving'
-      ? 'Saving…'
-      : saveStatus === 'error'
+    saveStatus === "saving"
+      ? "Saving…"
+      : saveStatus === "error"
         ? checkpointError
           ? `Could not save: ${checkpointError}`
-          : 'Could not save'
-        : saveStatus === 'saved'
-          ? 'Saved to cloud (Storage + JSON + tabs) — other tabs update instantly'
+          : "Could not save"
+        : saveStatus === "saved"
+          ? "Saved"
           : cloudMode
-            ? 'Realtime JSON sync · tabs/title save automatically'
-            : ''
+            ? "Saved"
+            : "";
 
   return (
     <div className="docs-shell">
       <div className="docs-body docs-body--docx">
         <div className="docx-workspace docx-workspace--integrated">
           <div className="docx-app-toolbar docx-app-toolbar--full">
-            {cloudDocumentId ? (
-              <Link to="/" className="docx-toolbar-link">
-                Documents
-              </Link>
-            ) : null}
             {cloudDocumentId ? (
               <Link
                 to={`/document/${cloudDocumentId}/report`}
@@ -1579,18 +1694,15 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             <button type="button" onClick={() => void saveDocx()}>
               Save .docx
             </button>
-            <button type="button" onClick={showShortcutHelp}>
-              Shortcuts
-            </button>
             {cloudMode && livePresencePeers.length > 0 ? (
               <span
                 className="docx-live-presence"
                 title={livePresencePeers
                   .map(
                     (p) =>
-                      `Other editor${p.paraId ? ` · ¶${p.paraId.slice(0, 8)}…` : ''}`,
+                      `Other editor${p.paraId ? ` · ¶${p.paraId.slice(0, 8)}…` : ""}`,
                   )
-                  .join('\n')}
+                  .join("\n")}
               >
                 {livePresencePeers.map((p) => (
                   <span
@@ -1613,7 +1725,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           <div className="docx-editor-body">
             <div className="docx-editor-column">
               {cloudMode && !cloudHydrated ? (
-                <div className="docx-cloud-loading" role="status" aria-live="polite">
+                <div
+                  className="docx-cloud-loading"
+                  role="status"
+                  aria-live="polite"
+                >
                   Loading document…
                 </div>
               ) : (
@@ -1628,25 +1744,36 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                     ? { documentBuffer: tabBuffers[activeId] }
                     : { document: cloudSeedDocument ?? emptySeed })}
                   author="You"
+                  renderLogo={() => (
+                    <Link
+                      to="/"
+                      className="docx-title-logo-link"
+                      aria-label="Documents"
+                      title="Documents"
+                    >
+                      <img src="/logo.png" alt="" aria-hidden />
+                    </Link>
+                  )}
                   documentName={documentTitle}
                   onDocumentNameChange={setDocumentTitle}
+                  onShortcutHelp={showShortcutHelp}
                   showOutline={false}
                   showOutlineButton={false}
                   onChange={handleEditorChange}
                   onError={(err) => {
-                    console.error(err)
-                    setCheckpointError(err.message)
-                    setSaveStatus('error')
+                    console.error(err);
+                    setCheckpointError(err.message);
+                    setSaveStatus("error");
                   }}
                   onSelectionChange={() => {
                     queueMicrotask(() => {
-                      syncOutlineSelection()
-                      broadcastCursorHint()
-                    })
+                      syncOutlineSelection();
+                      broadcastCursorHint();
+                    });
                   }}
                   onCommentsChange={handleCommentsChange}
                   externalPlugins={docxExternalPlugins}
-                  style={{ flex: 1, minHeight: 0, width: '100%' }}
+                  style={{ flex: 1, minHeight: 0, width: "100%" }}
                   editorLeftPanel={
                     tabsSidebarCollapsed ? (
                       <button
@@ -1660,7 +1787,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                         <span className="docx-tabs-pill__icon" aria-hidden>
                           <IcDocsTab />
                         </span>
-                        <span className="docx-tabs-pill__count">{tabs.length}</span>
+                        <span className="docx-tabs-pill__count">
+                          {tabs.length}
+                        </span>
                       </button>
                     ) : (
                       <DocumentTabsSidebar
@@ -1689,6 +1818,44 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           </div>
         </div>
       </div>
+      {appModal ? (
+        <div
+          className="docs-app-modal-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setAppModal(null);
+          }}
+        >
+          <div
+            className="docs-app-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="docs-app-modal-title"
+          >
+            <div className="docs-app-modal__head">
+              <h2 id="docs-app-modal-title">{appModal.title}</h2>
+              <button
+                type="button"
+                className="docs-app-modal__close"
+                aria-label="Close modal"
+                onClick={() => setAppModal(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="docs-app-modal__body">{appModal.body}</div>
+            <div className="docs-app-modal__actions">
+              <button
+                type="button"
+                className="docs-app-modal__primary"
+                onClick={() => setAppModal(null)}
+              >
+                {appModal.confirmLabel ?? "OK"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
-  )
+  );
 }
