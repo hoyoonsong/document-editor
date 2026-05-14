@@ -245,18 +245,14 @@ export function HomePage() {
         <div className="home-section__head">
           <p className="home-eyebrow">Built for schools</p>
           <h2>Peace of mind for classrooms.</h2>
-          <p className="home-section__copy">
-            Give students powerful AI support while giving teachers visibility
-            into process, authorship signals, revision, and pasted content.
-          </p>
         </div>
         <div className="home-feature-grid">
           <article className="home-card">
             <span className="home-card__icon">01</span>
             <h3>Students get support</h3>
             <p>
-              Writing help lives inside the document, so AI can coach structure,
-              clarity, citations, and revision without replacing the writer.
+              Writing help lives inside the document, giving students never
+              before seen personalized support{" "}
             </p>
           </article>
           <article className="home-card">
