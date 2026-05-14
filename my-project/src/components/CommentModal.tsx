@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 type Props = {
   open: boolean
@@ -17,13 +17,28 @@ export function CommentModal({
   onApply,
   onClose,
 }: Props) {
-  const [text, setText] = useState(initialText)
-
-  useEffect(() => {
-    if (open) setText(initialText)
-  }, [open, initialText])
-
   if (!open) return null
+
+  return (
+    <CommentModalContent
+      key={initialText}
+      initialText={initialText}
+      avatarLetter={avatarLetter}
+      displayName={displayName}
+      onApply={onApply}
+      onClose={onClose}
+    />
+  )
+}
+
+function CommentModalContent({
+  initialText,
+  avatarLetter,
+  displayName,
+  onApply,
+  onClose,
+}: Omit<Props, 'open'>) {
+  const [text, setText] = useState(initialText)
 
   const canSubmit = text.trim().length > 0
 

@@ -397,12 +397,8 @@ export function snapshotDocumentBodyJson(
     if (!Array.isArray(content)) return cloned
     enrichListRenderingFromNumbering(content, doc.package.numbering)
 
-    const { sections: _s, _syncV: _v, ...rest } = cloned as {
-      sections?: unknown
-      _syncV?: unknown
-      [k: string]: unknown
-    }
-    const compact: Record<string, unknown> = { ...rest, _syncV: 2 }
+    const compact: Record<string, unknown> = { ...cloned, _syncV: 2 }
+    delete compact.sections
     const outRaw = JSON.stringify(compact)
     if (outRaw.length > MAX_JSON_BYTES) {
       return {

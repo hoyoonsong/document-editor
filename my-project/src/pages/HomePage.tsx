@@ -243,7 +243,7 @@ export function HomePage() {
 
       <section id="features" className="home-section">
         <div className="home-section__head">
-          <p className="home-eyebrow">Built with schools in mind</p>
+          <p className="home-eyebrow">Built for schools</p>
           <h2>Peace of mind for classrooms.</h2>
           <p className="home-section__copy">
             Give students powerful AI support while giving teachers visibility
@@ -278,17 +278,20 @@ export function HomePage() {
         </div>
         <div className="home-school-cta">
           <div>
-            <strong>Interested in bringing this to your school?</strong>
+            <span className="home-school-cta__eyebrow">
+              Schools, districts, and universities:
+            </span>
+            <strong>Teach writing in the age of AI the right way</strong>
             <span>
-              Let&apos;s talk about classroom pilots, school accounts, and AI
-              writing policies that actually work.
+              Let's talk about enterprise accounts, school accounts, and writing
+              policies that match your needs
             </span>
           </div>
           <a
             className="home-btn home-btn--primary"
             href="mailto:hoyoon@stanford.edu?subject=Document%20Editor%20AI%20for%20schools"
           >
-            Contact for schools
+            Contact us
           </a>
         </div>
       </section>

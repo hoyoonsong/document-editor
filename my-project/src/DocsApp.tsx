@@ -126,9 +126,7 @@ function linkDraftFromView(view: EditorView) {
 }
 
 export function DocsApp() {
-  const firstIdRef = useRef<string | null>(null);
-  if (!firstIdRef.current) firstIdRef.current = newTabId();
-  const bootstrapId = firstIdRef.current;
+  const [bootstrapId] = useState(newTabId);
 
   const [documentTitle, setDocumentTitle] = useState("Untitled document");
   const [tabs, setTabs] = useState<DocTab[]>([
@@ -157,10 +155,16 @@ export function DocsApp() {
   const [pageCanvasHeightPx, setPageCanvasHeightPx] =
     useState(DOCS_PAGE_HEIGHT_PX);
   const contentsRef = useRef(contents);
-  contentsRef.current = contents;
-
   const activeIdRef = useRef(activeId);
-  activeIdRef.current = activeId;
+  const editorRef = useRef<Editor | null>(null);
+
+  useLayoutEffect(() => {
+    contentsRef.current = contents;
+  }, [contents]);
+
+  useLayoutEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
 
   const persistTab = useCallback((ed: Editor, tabId: string) => {
     setContents((c) => ({ ...c, [tabId]: ed.getJSON() }));
@@ -208,7 +212,6 @@ export function DocsApp() {
 
   const resetDocument = useCallback(() => {
     const id = newTabId();
-    firstIdRef.current = id;
     setDocumentTitle("Untitled document");
     setTabs([{ id, label: "Tab 1" }]);
     setContents({ [id]: EMPTY_DOC });
@@ -325,8 +328,9 @@ export function DocsApp() {
     [activeId],
   );
 
-  const editorRef = useRef(editor);
-  editorRef.current = editor;
+  useLayoutEffect(() => {
+    editorRef.current = editor;
+  }, [editor]);
 
   const handleMenuAction = useCallback(
     async (action: string) => {
@@ -634,7 +638,6 @@ export function DocsApp() {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("tab");
     if (q && contentsRef.current[q]) setActiveId(q);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-time bootstrap from URL
   }, []);
 
   useEffect(() => {

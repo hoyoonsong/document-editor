@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/set-state-in-effect -- sync list when auth resolves */
 import { Link } from "react-router-dom";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -20,11 +20,47 @@ function firstNameFromProfile(
   return email?.split("@")[0] || "there";
 }
 
-function greetingForNow() {
+type GreetingCopy = {
+  salutation: string;
+  message: string;
+};
+
+function greetingForNow(): GreetingCopy {
   const hour = new Date().getHours();
-  if (hour < 12) return "Good morning";
-  if (hour < 17) return "Good afternoon";
-  return "Good evening";
+  if (hour < 4) {
+    return {
+      salutation: "Up late",
+      message: "Write the rough version. Future you can clean it up.",
+    };
+  }
+  if (hour < 6) {
+    return {
+      salutation: "Early start",
+      message: "Start small. A title and one paragraph is plenty.",
+    };
+  }
+  if (hour < 12) {
+    return {
+      salutation: "Good morning",
+      message: "Open a draft, make the next sentence easier.",
+    };
+  }
+  if (hour < 17) {
+    return {
+      salutation: "Good afternoon",
+      message: "Pick up a recent document or start a clean one.",
+    };
+  }
+  if (hour < 22) {
+    return {
+      salutation: "Good evening",
+      message: "A short revision session still counts.",
+    };
+  }
+  return {
+    salutation: "Late evening",
+    message: "Get the thought down before it disappears.",
+  };
 }
 
 export function LanderPage() {
@@ -32,6 +68,7 @@ export function LanderPage() {
   const [docs, setDocs] = useState<DocRow[]>([]);
   const [creating, setCreating] = useState(false);
   const [checkoutErr, setCheckoutErr] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
     if (!user?.id) {
@@ -94,6 +131,12 @@ export function LanderPage() {
   };
 
   const displayName = firstNameFromProfile(profile, user?.email);
+  const greeting = greetingForNow();
+  const filteredDocs = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return docs;
+    return docs.filter((doc) => doc.title.toLowerCase().includes(query));
+  }, [docs, searchQuery]);
 
   return (
     <div className="lander">
@@ -155,47 +198,51 @@ export function LanderPage() {
       </header>
 
       <section className="lander-hero">
-        <h1 className="lander-hero__title">
-          {greetingForNow()}, {displayName}
-        </h1>
-        {checkoutErr ? <p className="lander-error">{checkoutErr}</p> : null}
-      </section>
-
-      <section className="lander-section lander-section--muted">
-        <div className="lander-section__head">
-          <h2>Start a new document</h2>
-        </div>
-        <div className="lander-templates">
-          <button
-            type="button"
-            className="lander-template-card lander-template-card--blank"
-            onClick={() => void createBlank()}
-            disabled={!user?.id || creating}
-          >
-            <span className="lander-template-card__plus" aria-hidden>
-              +
-            </span>
-            <span className="lander-template-card__label">Blank document</span>
-          </button>
-          <div className="lander-template-card lander-template-card--placeholder">
-            <span className="lander-template-card__label">Essay</span>
-            <span className="lander-template-card__hint">Soon</span>
+        <div className="lander-hero__inner">
+          <p className="lander-hero__kicker">Dashboard</p>
+          <h1 className="lander-hero__title">
+            {greeting.salutation}, {displayName}
+          </h1>
+          <p className="lander-hero__sub">{greeting.message}</p>
+          <div className="lander-hero__actions">
+            <button
+              type="button"
+              className="lander-new-doc-btn"
+              onClick={() => void createBlank()}
+              disabled={!user?.id || creating}
+            >
+              <span className="lander-new-doc-btn__plus" aria-hidden>
+                +
+              </span>
+              <span>{creating ? "Creating..." : "New blank document"}</span>
+            </button>
+            {!user?.id ? (
+              <Link className="lander-hero__signin" to="/login">
+                Sign in to create and sync documents
+              </Link>
+            ) : null}
           </div>
-          <div className="lander-template-card lander-template-card--placeholder">
-            <span className="lander-template-card__label">Report</span>
-            <span className="lander-template-card__hint">Soon</span>
-          </div>
+          {checkoutErr ? <p className="lander-error">{checkoutErr}</p> : null}
         </div>
-        {!user?.id ? (
-          <p className="lander-hint">
-            <Link to="/login">Sign in</Link> to create and sync documents.
-          </p>
-        ) : null}
       </section>
 
       <section className="lander-section">
-        <div className="lander-section__head">
+        <div className="lander-section__head lander-section__head--with-search">
           <h2>Recent documents</h2>
+          {user?.id && docs.length > 0 ? (
+            <label className="lander-search">
+              <span className="lander-search__icon" aria-hidden>
+                ⌕
+              </span>
+              <span className="docs-sr-only">Search recent documents</span>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="Search documents"
+              />
+            </label>
+          ) : null}
         </div>
         {!user?.id ? (
           <p className="lander-empty">
@@ -205,9 +252,13 @@ export function LanderPage() {
           <p className="lander-empty">
             No documents yet — create a blank one above.
           </p>
+        ) : filteredDocs.length === 0 ? (
+          <p className="lander-empty">
+            No documents match “{searchQuery.trim()}”.
+          </p>
         ) : (
           <ul className="lander-doc-grid">
-            {docs.map((d) => (
+            {filteredDocs.map((d) => (
               <li key={d.id}>
                 <Link className="lander-doc-card" to={`/document/${d.id}`}>
                   <div className="lander-doc-card__thumb" aria-hidden />

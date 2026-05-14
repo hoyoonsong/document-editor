@@ -104,10 +104,6 @@ export function DocsPageHfOverlays({ model, pageHeightPx, editing, onSetEditing,
   }, [editing, onSetEditing])
 
   useEffect(() => {
-    setOptsOpen(false)
-  }, [editing])
-
-  useEffect(() => {
     if (!model.differentFirstPage && editing?.slot === 'first') onSetEditing(null)
   }, [model.differentFirstPage, editing, onSetEditing])
 
@@ -204,7 +200,10 @@ export function DocsPageHfOverlays({ model, pageHeightPx, editing, onSetEditing,
           <button
             type="button"
             className={`docs-page-hf-readonly${!headerLine ? ' docs-page-hf-readonly--empty' : ''}`}
-            onDoubleClick={() => onSetEditing({ region: 'header', slot })}
+            onDoubleClick={() => {
+              setOptsOpen(false)
+              onSetEditing({ region: 'header', slot })
+            }}
           >
             {headerLine || 'Double-click to edit header'}
           </button>
@@ -300,7 +299,10 @@ export function DocsPageHfOverlays({ model, pageHeightPx, editing, onSetEditing,
           <button
             type="button"
             className={`docs-page-hf-readonly${!footerLine ? ' docs-page-hf-readonly--empty' : ''}`}
-            onDoubleClick={() => onSetEditing({ region: 'footer', slot })}
+            onDoubleClick={() => {
+              setOptsOpen(false)
+              onSetEditing({ region: 'footer', slot })
+            }}
           >
             {footerLine || 'Double-click to edit footer'}
           </button>

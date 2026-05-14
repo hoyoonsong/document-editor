@@ -93,7 +93,7 @@ export function SettingsIntegrationsPage() {
         style_corpus_updated_at: new Date().toISOString(),
       })
       .eq('id', user.id)
-  }, [token, user?.id, selected])
+  }, [token, user, selected])
 
   const toggle = (id: string) => {
     setSelected((s) => ({ ...s, [id]: !s[id] }))

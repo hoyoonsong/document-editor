@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 type Props = {
   open: boolean
@@ -17,17 +17,29 @@ export function LinkModal({
   onRemove,
   onClose,
 }: Props) {
+  if (!open) return null
+
+  return (
+    <LinkModalContent
+      key={`${initialText}\u0000${initialUrl}`}
+      initialText={initialText}
+      initialUrl={initialUrl}
+      onApply={onApply}
+      onRemove={onRemove}
+      onClose={onClose}
+    />
+  )
+}
+
+function LinkModalContent({
+  initialText,
+  initialUrl,
+  onApply,
+  onRemove,
+  onClose,
+}: Omit<Props, 'open'>) {
   const [text, setText] = useState(initialText)
   const [url, setUrl] = useState(initialUrl)
-
-  useEffect(() => {
-    if (open) {
-      setText(initialText)
-      setUrl(initialUrl)
-    }
-  }, [open, initialText, initialUrl])
-
-  if (!open) return null
 
   const canApply = url.trim().length > 0
 

@@ -60,12 +60,13 @@ export function DocumentTabsSidebar({
   const railAriaLabel = `${railTitle} and outline`;
   const [menuForId, setMenuForId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const [outlineOpen, setOutlineOpen] = useState(true);
   const outlineResetKey = activeTabKey ?? activeId;
-
-  useEffect(() => {
-    setOutlineOpen(true);
-  }, [outlineResetKey]);
+  const [outlineState, setOutlineState] = useState({
+    key: outlineResetKey,
+    open: true,
+  });
+  const outlineOpen =
+    outlineState.key === outlineResetKey ? outlineState.open : true;
 
   useEffect(() => {
     if (!menuForId) return;
@@ -212,7 +213,9 @@ export function DocumentTabsSidebar({
                   type="button"
                   className="docs-tab-sidebar__outline-toggle"
                   aria-expanded={outlineOpen}
-                  onClick={() => setOutlineOpen((o) => !o)}
+                  onClick={() =>
+                    setOutlineState({ key: outlineResetKey, open: !outlineOpen })
+                  }
                 >
                   <span
                     className="docs-tab-sidebar__outline-chevron"

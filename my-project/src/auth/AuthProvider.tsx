@@ -67,13 +67,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const refreshProfile = useCallback(async () => {
-    const uid = session?.user?.id
-    if (!uid) {
+    const currentUser = session?.user
+    if (!currentUser) {
       setProfile(null)
       return
     }
-    await loadProfile(session.user)
-  }, [session?.user, loadProfile])
+    await loadProfile(currentUser)
+  }, [session, loadProfile])
 
   useEffect(() => {
     let cancelled = false

@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- comment extraction is shared with the component that renders it. */
 import type { Editor } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import { useEditorState } from '@tiptap/react'
