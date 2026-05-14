@@ -1746,7 +1746,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                   author="You"
                   renderLogo={() => (
                     <Link
-                      to="/"
+                      to="/dashboard"
                       className="docx-title-logo-link"
                       aria-label="Documents"
                       title="Documents"

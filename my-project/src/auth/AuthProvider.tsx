@@ -13,6 +13,18 @@ import type { Database } from '../types/database'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
 
+function displayNameFromUser(user: User): string | null {
+  const meta = user.user_metadata as Record<string, unknown>
+  const raw =
+    typeof meta.full_name === 'string'
+      ? meta.full_name
+      : typeof meta.name === 'string'
+        ? meta.name
+        : null
+  const name = raw?.trim()
+  return name || null
+}
+
 type AuthState = {
   session: Session | null
   user: User | null
@@ -29,16 +41,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const loadProfile = useCallback(async (userId: string) => {
+  const loadProfile = useCallback(async (user: User) => {
     const { data, error } = await supabase
       .from('profiles')
       .select('*')
-      .eq('id', userId)
+      .eq('id', user.id)
       .maybeSingle()
     if (error) {
       console.error('profiles fetch:', error.message)
       setProfile(null)
       return
+    }
+    const authName = displayNameFromUser(user)
+    if (data && authName && data.full_name !== authName) {
+      const { error: updateErr } = await supabase
+        .from('profiles')
+        .update({ full_name: authName })
+        .eq('id', user.id)
+      if (!updateErr) {
+        setProfile({ ...data, full_name: authName })
+        return
+      }
     }
     setProfile(data)
   }, [])
@@ -49,8 +72,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfile(null)
       return
     }
-    await loadProfile(uid)
-  }, [session?.user?.id, loadProfile])
+    await loadProfile(session.user)
+  }, [session?.user, loadProfile])
 
   useEffect(() => {
     let cancelled = false
@@ -59,14 +82,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (cancelled) return
       setSession(s)
       setLoading(false)
-      if (s?.user?.id) void loadProfile(s.user.id)
+      if (s?.user) void loadProfile(s.user)
     })
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, s) => {
       setSession(s)
-      if (s?.user?.id) void loadProfile(s.user.id)
+      if (s?.user) void loadProfile(s.user)
       else setProfile(null)
     })
 

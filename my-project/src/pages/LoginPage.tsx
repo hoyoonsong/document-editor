@@ -9,7 +9,7 @@ export function LoginPage() {
   const [err, setErr] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!loading && user) navigate('/', { replace: true })
+    if (!loading && user) navigate('/dashboard', { replace: true })
   }, [user, loading, navigate])
 
   const signInGoogle = useCallback(async () => {
@@ -18,7 +18,7 @@ export function LoginPage() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: `${origin}/`,
+        redirectTo: `${origin}/dashboard`,
         queryParams: {
           access_type: 'offline',
           prompt: 'consent',

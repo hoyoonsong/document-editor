@@ -13,6 +13,7 @@ export interface Database {
         Row: {
           id: string
           email: string | null
+          full_name: string | null
           role: 'user' | 'admin'
           subscription_tier: 'free' | 'premium' | 'enterprise'
           stripe_customer_id: string | null
@@ -26,6 +27,7 @@ export interface Database {
         Insert: {
           id: string
           email?: string | null
+          full_name?: string | null
           role?: 'user' | 'admin'
           subscription_tier?: 'free' | 'premium' | 'enterprise'
           stripe_customer_id?: string | null

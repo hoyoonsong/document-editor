@@ -1,20 +1,22 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import './App.css'
-import { AuthProvider } from './auth/AuthProvider'
-import { ProtectedRoute } from './components/ProtectedRoute'
-import { LanderPage } from './pages/LanderPage'
-import { LoginPage } from './pages/LoginPage'
-import { DocxEditorPage } from './pages/DocxEditorPage'
-import { DocumentReportPage } from './pages/DocumentReportPage'
-import { AdminPage } from './pages/AdminPage'
-import { SettingsIntegrationsPage } from './pages/SettingsIntegrationsPage'
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import "./App.css";
+import { AuthProvider } from "./auth/AuthProvider";
+import { ProtectedRoute } from "./components/ProtectedRoute";
+import { HomePage } from "./pages/HomePage";
+import { LanderPage } from "./pages/LanderPage";
+import { LoginPage } from "./pages/LoginPage";
+import { DocxEditorPage } from "./pages/DocxEditorPage";
+import { DocumentReportPage } from "./pages/DocumentReportPage";
+import { AdminPage } from "./pages/AdminPage";
+import { SettingsIntegrationsPage } from "./pages/SettingsIntegrationsPage";
 
 function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
         <Routes>
-          <Route path="/" element={<LanderPage />} />
+          <Route path="/" element={<HomePage />} />
+          <Route path="/dashboard" element={<LanderPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route
             path="/document/:documentId"
@@ -52,7 +54,7 @@ function App() {
         </Routes>
       </AuthProvider>
     </BrowserRouter>
-  )
+  );
 }
 
-export default App
+export default App;
