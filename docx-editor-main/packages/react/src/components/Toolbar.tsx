@@ -23,7 +23,7 @@ import type {
 } from '@eigenpal/docx-core/types/document';
 import { Button } from './ui/Button';
 import { Tooltip } from './ui/Tooltip';
-import { MenuDropdown } from './ui/MenuDropdown';
+import { FileDownloadSubmenu, MenuDropdown } from './ui/MenuDropdown';
 import type { MenuEntry } from './ui/MenuDropdown';
 import { TableGridInline } from './ui/TableGridInline';
 import type { TableAction } from './ui/TableToolbar';
@@ -163,6 +163,8 @@ export interface ToolbarProps {
   onOpen?: () => void;
   /** Callback to save/download the current DOCX (File → Save) */
   onSave?: () => void;
+  /** When set with `onSave`, File → Download shows a submenu; this runs “Save as PDF” (e.g. print to PDF). */
+  onSaveAsPdf?: () => void;
   /** Whether to show zoom control (default: true) */
   showZoomControl?: boolean;
   /** Current zoom level (1.0 = 100%) */
@@ -352,6 +354,7 @@ export function Toolbar({
   showPrintButton = true,
   onOpen,
   onSave,
+  onSaveAsPdf,
   onPageSetup,
   onInsertImage,
   onInsertTable,
@@ -442,7 +445,7 @@ export function Toolbar({
                 ? [
                     {
                       icon: 'file_upload',
-                      label: t('toolbar.open'),
+                      label: t('toolbar.uploadDocx'),
                       shortcut: t('toolbar.openShortcut'),
                       onClick: onOpen,
                     } as MenuEntry,
@@ -450,12 +453,29 @@ export function Toolbar({
                 : []),
               ...(onSave
                 ? [
-                    {
-                      icon: 'file_download',
-                      label: t('toolbar.save'),
-                      shortcut: t('toolbar.saveShortcut'),
-                      onClick: onSave,
-                    } as MenuEntry,
+                    onSaveAsPdf
+                      ? ({
+                          icon: 'file_download',
+                          label: t('toolbar.download'),
+                          shortcut: t('toolbar.saveShortcut'),
+                          submenuContent: (closeMenu: () => void) => (
+                            <FileDownloadSubmenu
+                              closeMenu={closeMenu}
+                              onSaveAsDocx={onSave}
+                              onSaveAsPdf={onSaveAsPdf}
+                              labels={{
+                                docx: t('toolbar.saveAsDocx'),
+                                pdf: t('toolbar.saveAsPdf'),
+                              }}
+                            />
+                          ),
+                        } as MenuEntry)
+                      : ({
+                          icon: 'file_download',
+                          label: t('toolbar.save'),
+                          shortcut: t('toolbar.saveShortcut'),
+                          onClick: onSave,
+                        } as MenuEntry),
                   ]
                 : []),
               ...((onOpen || onSave) && hasPrintOrPageSetup

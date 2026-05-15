@@ -1,5 +1,5 @@
 {
-  "name": "document-editor-ai",
+  "name": "jocument",
   "private": true,
   "scripts": {
     "dev": "npm run dev --prefix my-project",

@@ -96,7 +96,8 @@ const submenuPanelStyle: CSSProperties = {
   position: 'absolute',
   left: '100%',
   top: -4,
-  marginLeft: 2,
+  marginLeft: -6,
+  paddingLeft: 8,
   backgroundColor: 'white',
   border: '1px solid var(--doc-border, #d1d5db)',
   borderRadius: 6,
@@ -104,6 +105,72 @@ const submenuPanelStyle: CSSProperties = {
   padding: 8,
   zIndex: 1001,
 };
+
+const submenuRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  padding: '6px 12px',
+  border: 'none',
+  background: 'transparent',
+  cursor: 'pointer',
+  fontSize: 13,
+  color: 'var(--doc-text, #374151)',
+  width: '100%',
+  textAlign: 'left',
+  whiteSpace: 'nowrap',
+  borderRadius: 4,
+};
+
+/** File → Download fly-out (Microsoft Word + PDF). */
+export function FileDownloadSubmenu(props: {
+  closeMenu: () => void;
+  onSaveAsDocx: () => void;
+  onSaveAsPdf: () => void;
+  labels: { docx: string; pdf: string };
+}) {
+  const { closeMenu, onSaveAsDocx, onSaveAsPdf, labels } = props;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 220 }}>
+      <button
+        type="button"
+        style={submenuRowStyle}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          onSaveAsDocx();
+          closeMenu();
+        }}
+        onMouseOver={(e) => {
+          (e.currentTarget as HTMLButtonElement).style.backgroundColor =
+            'var(--doc-hover, #f3f4f6)';
+        }}
+        onMouseOut={(e) => {
+          (e.currentTarget as HTMLButtonElement).style.backgroundColor = 'transparent';
+        }}
+      >
+        {labels.docx}
+      </button>
+      <button
+        type="button"
+        style={submenuRowStyle}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          onSaveAsPdf();
+          closeMenu();
+        }}
+        onMouseOver={(e) => {
+          (e.currentTarget as HTMLButtonElement).style.backgroundColor =
+            'var(--doc-hover, #f3f4f6)';
+        }}
+        onMouseOut={(e) => {
+          (e.currentTarget as HTMLButtonElement).style.backgroundColor = 'transparent';
+        }}
+      >
+        {labels.pdf}
+      </button>
+    </div>
+  );
+}
 
 export function MenuDropdown({ label, items, disabled }: MenuDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -248,7 +315,11 @@ export function MenuDropdown({ label, items, disabled }: MenuDropdownProps) {
                   )}
                 </button>
                 {hasSubmenu && isSubmenuOpen && (
-                  <div style={submenuPanelStyle} onMouseDown={(e) => e.preventDefault()}>
+                  <div
+                    style={submenuPanelStyle}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setHoveredSubmenu(item.label)}
+                  >
                     {item.submenuContent!(closeMenu)}
                   </div>
                 )}

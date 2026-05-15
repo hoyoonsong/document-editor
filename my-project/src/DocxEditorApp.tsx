@@ -19,6 +19,7 @@ import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useAuth } from "./auth/AuthProvider";
 import { supabase } from "./lib/supabaseClient";
+import { exportPaginatedDomToPdf } from "./lib/exportPaginatedDomToPdf";
 import { createEditTelemetryPlugin } from "./editTelemetryPlugin";
 import type { EditOperationInsert } from "./editTelemetryPlugin";
 import { flushEditOperations } from "./editOperationsQueue";
@@ -1350,23 +1351,33 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     URL.revokeObjectURL(url);
   }, [documentTitle]);
 
-  const uploadDocx = useCallback(() => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept =
-      ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file || !editorRef.current) return;
-      await editorRef.current.loadDocumentBuffer(await file.arrayBuffer());
-      const stem =
-        file.name.replace(/\.docx$/i, "").trim() || "Untitled document";
+  const handleExportPdf = useCallback(async () => {
+    const pagesRoot = editorRef.current?.getPagesRootElement();
+    if (!pagesRoot) {
+      setCheckpointError("Document is not ready to export as PDF yet.");
+      setSaveStatus("error");
+      return;
+    }
+    const base =
+      documentTitle.replace(/\.(docx|pdf)$/i, "").trim() || "document";
+    try {
+      await exportPaginatedDomToPdf(pagesRoot, base);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to export PDF";
+      setCheckpointError(message);
+      setSaveStatus("error");
+    }
+  }, [documentTitle]);
+
+  const handleDocumentBufferLoaded = useCallback(() => {
+    void (async () => {
+      const ref = editorRef.current;
       const aid = activeIdRef.current;
-      setDocumentTitle(stem);
-      const buf = await saveFullDocumentWhenReady(editorRef.current);
+      if (!ref) return;
+      const buf = await saveFullDocumentWhenReady(ref);
       if (buf) setTabBuffers((prev) => ({ ...prev, [aid]: buf }));
-    };
-    input.click();
+    })();
   }, []);
 
   const resetWorkspace = useCallback(() => {
@@ -1559,7 +1570,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         <div className="docs-app-modal__shortcut-grid">
           <h3>Keyboard</h3>
           <p>
-            <kbd>⌘/Ctrl</kbd> + <kbd>S</kbd> Save active tab as .docx
+            <kbd>⌘/Ctrl</kbd> + <kbd>S</kbd> Download as .docx (same as File →
+            Download → Microsoft Word)
           </p>
           <p>
             <kbd>⌘/Ctrl</kbd> + <kbd>N</kbd> New workspace
@@ -1688,12 +1700,6 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                 AI report
               </Link>
             ) : null}
-            <button type="button" onClick={uploadDocx}>
-              Upload .docx
-            </button>
-            <button type="button" onClick={() => void saveDocx()}>
-              Save .docx
-            </button>
             {cloudMode && livePresencePeers.length > 0 ? (
               <span
                 className="docx-live-presence"
@@ -1772,6 +1778,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                     });
                   }}
                   onCommentsChange={handleCommentsChange}
+                  onSaveAsPdf={handleExportPdf}
+                  onDocumentBufferLoaded={handleDocumentBufferLoaded}
                   externalPlugins={docxExternalPlugins}
                   style={{ flex: 1, minHeight: 0, width: "100%" }}
                   editorLeftPanel={

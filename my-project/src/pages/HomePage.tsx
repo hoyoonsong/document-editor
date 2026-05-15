@@ -176,10 +176,10 @@ export function HomePage() {
         <Link
           to="/"
           className="home-brand"
-          aria-label="Document Editor AI home"
+          aria-label="Jocument home"
         >
           <img src="/logo.png" alt="" className="home-brand__logo" />
-          <span>Document Editor AI</span>
+          <span>Jocument</span>
         </Link>
         <nav className="home-nav__links" aria-label="Homepage navigation">
           <a href="#features">Features</a>
@@ -199,12 +199,10 @@ export function HomePage() {
 
       <section className="home-hero">
         <div className="home-hero__copy">
-          <p className="home-eyebrow">
-            The document editor for the next generation
-          </p>
-          <h1>AI in writing done right.</h1>
+          <p className="home-eyebrow">Think Google Docs, but better</p>
+          <h1>AI + writing done right.</h1>
           <p className="home-hero__sub">
-            Programmers have Cursor. Writers have Document Editor AI.
+            Programmers have Cursor. Writers have Jocument.
           </p>
           <div className="home-hero__actions">
             <Link to={ctaHref} className="home-btn home-btn--primary">
@@ -226,7 +224,9 @@ export function HomePage() {
               <span />
               <span />
             </div>
-            <p className="home-paper__old">a document editor for the future</p>
+            <p className="home-paper__old">
+              The document editor for the next generation
+            </p>
             <p className="home-paper__new">
               a document editor that thinks with you
             </p>
@@ -251,16 +251,19 @@ export function HomePage() {
             <span className="home-card__icon">01</span>
             <h3>Students get support</h3>
             <p>
-              Writing help lives inside the document, giving students never
-              before seen personalized support{" "}
+              Writing help lives inside the <a href="#demo">document</a>, giving
+              students never before seen personalized support{" "}
             </p>
           </article>
           <article className="home-card">
             <span className="home-card__icon">02</span>
+
             <h3>AI Report - Full Transparency</h3>
+
             <p>
-              AI Report shows the story behind the work: pasted text, authorship
-              signals, comments, outlines, and revision context.
+              Each document contains an <a href="#report">AI Report</a> that
+              shows the complete story behind the work: pasted text, AI usage,
+              tutor help, and more.
             </p>
           </article>
           <article className="home-card">
@@ -274,10 +277,9 @@ export function HomePage() {
         </div>
         <div className="home-school-cta">
           <div>
-            <span className="home-school-cta__eyebrow">
-              Schools, districts, and universities:
-            </span>
-            <strong>Teach writing in the age of AI the right way</strong>
+            <strong>
+              Looking to teach writing the right way in the age of AI?
+            </strong>
             <span>
               Let's talk about enterprise accounts, school accounts, and writing
               policies that match your needs
@@ -350,7 +352,7 @@ export function HomePage() {
               <strong>Research Agent</strong>
               <span>
                 Finds most up to date sources, citations, and evidence to
-                support your writing. No Hallucinations.
+                support your writing. No hallucinations.
               </span>
             </div>
             <div>
@@ -435,7 +437,7 @@ export function HomePage() {
         <div>
           <Link to="/" className="home-footer__brand">
             <img src="/logo.png" alt="" />
-            <span>Document Editor AI</span>
+            <span>Jocument</span>
           </Link>
           <p>
             Cursor for writing: an AI document editor for students, teachers,

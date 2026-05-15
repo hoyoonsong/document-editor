@@ -33,7 +33,7 @@ export function LoginPage() {
     <div className="login-page">
       <header className="lander-topbar">
         <Link to="/" className="lander-brand">
-          <span className="lander-brand__text">Document Editor AI</span>
+          <span className="lander-brand__text">Jocument</span>
         </Link>
       </header>
       <main className="login-main">

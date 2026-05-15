@@ -10,7 +10,7 @@
 
 import React, { useCallback, Children, isValidElement } from 'react';
 import type { ReactNode } from 'react';
-import { MenuDropdown } from './ui/MenuDropdown';
+import { FileDownloadSubmenu, MenuDropdown } from './ui/MenuDropdown';
 import type { MenuEntry } from './ui/MenuDropdown';
 import { TableGridInline } from './ui/TableGridInline';
 import { useEditorToolbar } from './EditorToolbarContext';
@@ -117,6 +117,7 @@ export function MenuBar() {
     showPrintButton = true,
     onOpen,
     onSave,
+    onSaveAsPdf,
     onPageSetup,
     onInsertImage,
     onInsertTable,
@@ -161,7 +162,7 @@ export function MenuBar() {
               ? [
                   {
                     icon: 'file_upload',
-                    label: t('toolbar.open'),
+                    label: t('toolbar.uploadDocx'),
                     shortcut: t('toolbar.openShortcut'),
                     onClick: onOpen,
                   } as MenuEntry,
@@ -169,12 +170,29 @@ export function MenuBar() {
               : []),
             ...(onSave
               ? [
-                  {
-                    icon: 'file_download',
-                    label: t('toolbar.save'),
-                    shortcut: t('toolbar.saveShortcut'),
-                    onClick: onSave,
-                  } as MenuEntry,
+                  onSaveAsPdf
+                    ? ({
+                        icon: 'file_download',
+                        label: t('toolbar.download'),
+                        shortcut: t('toolbar.saveShortcut'),
+                        submenuContent: (closeMenu: () => void) => (
+                          <FileDownloadSubmenu
+                            closeMenu={closeMenu}
+                            onSaveAsDocx={onSave}
+                            onSaveAsPdf={onSaveAsPdf}
+                            labels={{
+                              docx: t('toolbar.saveAsDocx'),
+                              pdf: t('toolbar.saveAsPdf'),
+                            }}
+                          />
+                        ),
+                      } as MenuEntry)
+                    : ({
+                        icon: 'file_download',
+                        label: t('toolbar.save'),
+                        shortcut: t('toolbar.saveShortcut'),
+                        onClick: onSave,
+                      } as MenuEntry),
                 ]
               : []),
             ...((onOpen || onSave) && hasPrintOrPageSetup

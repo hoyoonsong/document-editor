@@ -1,4 +1,4 @@
--- Document Editor AI — core schema, RLS, storage bucket, profile trigger
+-- Jocument — core schema, RLS, storage bucket, profile trigger
 
 -- ---------------------------------------------------------------------------
 -- Organizations (enterprise / school roster — optional FK from profiles)

@@ -149,7 +149,7 @@ export function LanderPage() {
             height={36}
             className="lander-brand__logo"
           />
-          <span className="lander-brand__text">Document Editor AI</span>
+          <span className="lander-brand__text">Jocument</span>
         </Link>
         <div className="lander-topbar__actions">
           {loading ? (

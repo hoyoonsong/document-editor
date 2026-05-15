@@ -251,6 +251,16 @@ export interface DocxEditorProps {
   document?: Document | null;
   /** Callback when document is saved */
   onSave?: (buffer: ArrayBuffer) => void;
+  /**
+   * File → Download → “PDF document”. Host implements export (e.g. with
+   * jspdf + html2canvas). Omit to hide the PDF option (only .docx download).
+   */
+  onSaveAsPdf?: () => void | Promise<void>;
+  /**
+   * After the user picks a .docx via File → Upload docx and it is loaded into
+   * the editor. Lets hosts (e.g. tabbed workspaces) sync saved buffers, etc.
+   */
+  onDocumentBufferLoaded?: () => void;
   /** Author name used for comments and track changes */
   author?: string;
   /** Callback when document changes */
@@ -493,6 +503,11 @@ export interface DocxEditorRef {
   loadDocument: (doc: Document) => void;
   /** Load a DOCX buffer programmatically (ArrayBuffer, Uint8Array, Blob, or File) */
   loadDocumentBuffer: (buffer: DocxInput) => Promise<void>;
+  /**
+   * The rendered pages container (`.paged-editor__pages`), for host-driven
+   * export (e.g. raster PDF) or screenshots.
+   */
+  getPagesRootElement: () => HTMLElement | null;
   /** Add a comment programmatically. Anchored by Word `w14:paraId` so
    * it survives unrelated edits. Returns the comment ID, or null if
    * the paraId is unknown or the search text isn't found / is ambiguous. */
@@ -1267,6 +1282,8 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     documentBuffer,
     document: initialDocument,
     onSave,
+    onSaveAsPdf,
+    onDocumentBufferLoaded,
     author = 'User',
     onChange,
     onSelectionChange,
@@ -3721,8 +3738,13 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
       el.style.margin = '0';
     }
 
+    const printTitle = (documentName?.trim() || 'Document')
+      .replace(/\.docx$/i, '')
+      .slice(0, 200)
+      .replace(/[<>\"&]/g, ' ');
+
     printWindow.document.write(`<!DOCTYPE html>
-<html><head><title>Print</title>
+<html><head><title>${printTitle}</title>
 <style>
 ${fontFaceRules.join('\n')}
 * { margin: 0; padding: 0; }
@@ -3749,7 +3771,7 @@ body { background: white; }
     }, 1000);
 
     onPrint?.();
-  }, [onPrint]);
+  }, [onPrint, documentName]);
 
   const handleDownloadDocument = useCallback(async () => {
     const buffer = await handleSave();
@@ -3780,11 +3802,12 @@ body { background: white; }
         const buffer = await file.arrayBuffer();
         await loadBuffer(buffer);
         onDocumentNameChange?.(file.name.replace(/\.docx$/i, ''));
+        onDocumentBufferLoaded?.();
       } catch (error) {
         onError?.(error instanceof Error ? error : new Error('Failed to open document'));
       }
     },
-    [loadBuffer, onDocumentNameChange, onError]
+    [loadBuffer, onDocumentNameChange, onDocumentBufferLoaded, onError]
   );
 
   // ============================================================================
@@ -3968,6 +3991,9 @@ body { background: white; }
       print: handleDirectPrint,
       loadDocument: loadParsedDocument,
       loadDocumentBuffer: loadBuffer,
+      getPagesRootElement: () =>
+        (containerRef.current?.querySelector('.paged-editor__pages') as HTMLElement | null) ??
+        null,
 
       addComment: (options) => {
         const view = pagedEditorRef.current?.getView();
@@ -4991,6 +5017,7 @@ body { background: white; }
                       onPrint={handleDirectPrint}
                       onOpen={handleOpenDocument}
                       onSave={handleDownloadDocument}
+                      onSaveAsPdf={onSaveAsPdf}
                       showZoomControl={showZoomControl}
                       zoom={state.zoom}
                       onZoomChange={handleZoomChange}
