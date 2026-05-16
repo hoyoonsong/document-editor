@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@eigenpal/docx-js-editor": "file:../docx-editor-main/packages/react",
+    "@radix-ui/react-select": "^2.2.6",
     "@supabase/supabase-js": "^2.105.4",
     "@tiptap/core": "^3.22.5",
     "@tiptap/extension-bullet-list": "^3.22.5",
@@ -34,15 +35,23 @@
     "@tiptap/react": "^3.22.5",
     "@tiptap/starter-kit": "^3.22.5",
     "@vercel/analytics": "^2.0.1",
+    "clsx": "^2.1.0",
     "html2canvas": "^1.4.1",
     "idb-keyval": "^6.2.2",
     "jspdf": "^3.0.4",
+    "prosemirror-commands": "^1.6.2",
+    "prosemirror-dropcursor": "^1.8.2",
+    "prosemirror-history": "^1.4.1",
+    "prosemirror-keymap": "^1.2.2",
     "prosemirror-model": "^1.25.4",
     "prosemirror-state": "^1.4.4",
+    "prosemirror-tables": "^1.6.4",
     "prosemirror-transform": "^1.12.0",
+    "prosemirror-view": "^1.41.6",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
-    "react-router-dom": "^7.15.0"
+    "react-router-dom": "^7.15.0",
+    "sonner": "^2.0.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -2,7 +2,7 @@
   "name": "jocument",
   "private": true,
   "scripts": {
-    "postinstall": "node scripts/ensure-docx-editor-main.mjs && node scripts/build-docx-editor-main.mjs && npm install --prefix my-project",
+    "postinstall": "npm install --prefix my-project",
     "dev": "npm run dev --prefix my-project",
     "build": "npm run build --prefix my-project",
     "lint": "npm run lint --prefix my-project",

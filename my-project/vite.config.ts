@@ -8,6 +8,28 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const reactRoot = path.resolve(__dirname, 'node_modules/react')
 const reactDomRoot = path.resolve(__dirname, 'node_modules/react-dom')
 
+/** Peers of `file:../docx-editor-main/packages/react`; Vite resolves from that path, not my-project. */
+const prosemirrorPeers = [
+  'prosemirror-commands',
+  'prosemirror-dropcursor',
+  'prosemirror-history',
+  'prosemirror-keymap',
+  'prosemirror-model',
+  'prosemirror-state',
+  'prosemirror-tables',
+  'prosemirror-transform',
+  'prosemirror-view',
+] as const
+
+const editorRuntimeAliases = Object.fromEntries(
+  [
+    ...prosemirrorPeers,
+    '@radix-ui/react-select',
+    'clsx',
+    'sonner',
+  ].map((pkg) => [pkg, path.resolve(__dirname, 'node_modules', pkg)]),
+)
+
 // https://vite.dev/config/
 export default defineConfig({
   server: {
@@ -25,6 +47,7 @@ export default defineConfig({
   resolve: {
     dedupe: ['react', 'react-dom'],
     alias: {
+      ...editorRuntimeAliases,
       react: reactRoot,
       'react-dom': reactDomRoot,
       'react/jsx-runtime': path.join(reactRoot, 'jsx-runtime.js'),
