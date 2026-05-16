@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -331,6 +332,20 @@ export function DocsApp() {
   useLayoutEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  const wordCountModalSource = useMemo(() => {
+    if (!wordCountOpen || !editor) {
+      return { text: "", countsSelection: false };
+    }
+    const { from, to, empty } = editor.state.selection;
+    if (empty) {
+      return { text: editor.getText(), countsSelection: false };
+    }
+    return {
+      text: editor.state.doc.textBetween(from, to, "\n"),
+      countsSelection: true,
+    };
+  }, [editor, wordCountOpen]);
 
   const handleMenuAction = useCallback(
     async (action: string) => {
@@ -931,7 +946,8 @@ export function DocsApp() {
 
       <WordCountModal
         open={wordCountOpen}
-        text={editor?.getText() ?? ""}
+        text={wordCountModalSource.text}
+        countsSelection={wordCountModalSource.countsSelection}
         onClose={() => setWordCountOpen(false)}
       />
 

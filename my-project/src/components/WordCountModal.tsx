@@ -3,15 +3,23 @@ import { countChars, countWords } from '../utils/wordCount'
 type Props = {
   open: boolean
   text: string
+  /** When true, counts apply only to the current selection (non-empty highlight). */
+  countsSelection?: boolean
   onClose: () => void
 }
 
-export function WordCountModal({ open, text, onClose }: Props) {
+export function WordCountModal({
+  open,
+  text,
+  countsSelection = false,
+  onClose,
+}: Props) {
   if (!open) return null
 
   const words = countWords(text)
   const chars = countChars(text, false)
   const charsNoSpace = countChars(text, true)
+  const scope = countsSelection ? "selection" : "document"
 
   return (
     <div className="docs-modal-backdrop" role="presentation" onClick={onClose}>
@@ -25,21 +33,37 @@ export function WordCountModal({ open, text, onClose }: Props) {
         <h2 id="wordcount-title" className="docs-modal__title">
           Word count
         </h2>
-        <dl className="docs-wordcount-stats">
+        {countsSelection ? (
+          <p className="docs-wordcount-scope" id="wordcount-scope">
+            Counts include only the highlighted text.
+          </p>
+        ) : null}
+        <dl
+          className="docs-wordcount-stats"
+          aria-describedby={countsSelection ? "wordcount-scope" : undefined}
+        >
           <div>
             <dt>Pages</dt>
             <dd>—</dd>
           </div>
           <div>
-            <dt>Words</dt>
+            <dt>{scope === "selection" ? "Words in selection" : "Words"}</dt>
             <dd>{words}</dd>
           </div>
           <div>
-            <dt>Characters</dt>
+            <dt>
+              {scope === "selection"
+                ? "Characters in selection"
+                : "Characters"}
+            </dt>
             <dd>{chars}</dd>
           </div>
           <div>
-            <dt>Characters excluding spaces</dt>
+            <dt>
+              {scope === "selection"
+                ? "Characters in selection (no spaces)"
+                : "Characters excluding spaces"}
+            </dt>
             <dd>{charsNoSpace}</dd>
           </div>
         </dl>

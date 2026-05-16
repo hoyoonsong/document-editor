@@ -1168,6 +1168,13 @@
   font-weight: 400;
 }
 
+.docs-wordcount-scope {
+  margin: -8px 0 16px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #5f6368;
+}
+
 .docs-wordcount-stats {
   margin: 0 0 20px;
 }

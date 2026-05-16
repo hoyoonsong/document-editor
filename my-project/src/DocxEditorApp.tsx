@@ -1541,22 +1541,47 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   );
 
   const showWordCount = useCallback(() => {
-    const pm = editorRef.current?.getEditorRef()?.getState();
-    const text = pm?.doc.textContent ?? "";
+    const state = editorRef.current?.getEditorRef()?.getState();
+    if (!state) {
+      setAppModal({
+        title: "Word Count",
+        body: (
+          <div className="docs-app-modal__stats">
+            <div>
+              <span className="docs-app-modal__stat-value">0</span>
+              <span className="docs-app-modal__stat-label">
+                Approximate words
+              </span>
+            </div>
+            <div>
+              <span className="docs-app-modal__stat-value">0</span>
+              <span className="docs-app-modal__stat-label">Characters</span>
+            </div>
+          </div>
+        ),
+      });
+      return;
+    }
+    const { from, to, empty } = state.selection;
+    const text = empty
+      ? state.doc.textContent
+      : state.doc.textBetween(from, to, "\n");
     const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    const wordLabel = empty
+      ? "Approximate words"
+      : "Approximate words in selection";
+    const charLabel = empty ? "Characters" : "Characters in selection";
     setAppModal({
       title: "Word Count",
       body: (
         <div className="docs-app-modal__stats">
           <div>
             <span className="docs-app-modal__stat-value">{words}</span>
-            <span className="docs-app-modal__stat-label">
-              Approximate words
-            </span>
+            <span className="docs-app-modal__stat-label">{wordLabel}</span>
           </div>
           <div>
             <span className="docs-app-modal__stat-value">{text.length}</span>
-            <span className="docs-app-modal__stat-label">Characters</span>
+            <span className="docs-app-modal__stat-label">{charLabel}</span>
           </div>
         </div>
       ),
@@ -1580,7 +1605,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             <kbd>⇧</kbd> + <kbd>F11</kbd> New tab
           </p>
           <p>
-            <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>C</kbd> Word count
+            <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>C</kbd> Word count (selection
+            only when text is highlighted)
           </p>
           <p>
             <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>/</kbd> This help
