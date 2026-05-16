@@ -1792,7 +1792,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                   showOutline={false}
                   showOutlineButton={false}
                   onChange={handleEditorChange}
-                  onError={(err) => {
+                  onError={(err: Error) => {
                     console.error(err);
                     setCheckpointError(err.message);
                     setSaveStatus("error");

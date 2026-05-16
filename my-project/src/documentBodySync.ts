@@ -5,6 +5,7 @@ import {
   type BlockContent,
   type Paragraph,
   type SectionProperties,
+  type ListLevel,
 } from '@eigenpal/docx-js-editor'
 import type { Json } from './types/database'
 
@@ -23,6 +24,9 @@ type NumberFormat =
   | string
 
 type NumberingLike = NonNullable<Document['package']['numbering']>
+type NumberingNum = NonNullable<NumberingLike['nums']>[number]
+type NumberingAbstract = NonNullable<NumberingLike['abstractNums']>[number]
+type LevelOverride = NonNullable<NumberingNum['levelOverrides']>[number]
 
 type SyncedPackageExtras = {
   numbering?: unknown
@@ -252,13 +256,13 @@ function readNumPr(block: Record<string, unknown>) {
 }
 
 function getNumberingLevel(numbering: NumberingLike | undefined, numId: number, ilvl: number) {
-  const num = numbering?.nums?.find((n) => n.numId === numId)
+  const num = numbering?.nums?.find((n: NumberingNum) => n.numId === numId)
   const abstractNum = numbering?.abstractNums?.find(
-    (a) => a.abstractNumId === num?.abstractNumId,
+    (a: NumberingAbstract) => a.abstractNumId === num?.abstractNumId,
   )
-  const override = num?.levelOverrides?.find((o) => o.ilvl === ilvl)
+  const override = num?.levelOverrides?.find((o: LevelOverride) => o.ilvl === ilvl)
   return {
-    level: override?.lvl ?? abstractNum?.levels?.find((l) => l.ilvl === ilvl),
+    level: override?.lvl ?? abstractNum?.levels?.find((l: ListLevel) => l.ilvl === ilvl),
     abstractNumId: num?.abstractNumId,
     startOverride: override?.startOverride,
   }
@@ -316,7 +320,7 @@ function enrichListRenderingFromNumbering(
               const parent = getNumberingLevel(numbering, numPr.numId, i).level
               return parent?.numFmt ?? (i === numPr.ilvl ? fmt : 'decimal')
             })) as NumberFormat[]
-          marker = template.replace(/%(\d+)/g, (_m, raw: string) => {
+          marker = template.replace(/%(\d+)/g, (_m: string, raw: string) => {
             const idx = Number(raw) - 1
             return formatListCounter(nums[idx] || 1, levelNumFmts[idx])
           })
