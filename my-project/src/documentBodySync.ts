@@ -275,6 +275,29 @@ function walkBlockContent(
   }
 }
 
+function newBlockId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
+}
+
+/** Stable top-level block ids for collab / block-level patches (preserved across loads). */
+function ensureBlockIds(body: Record<string, unknown>): void {
+  const content = body.content
+  if (!Array.isArray(content)) return
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue
+    const b = block as Record<string, unknown>
+    if (typeof b.blockId === 'string' && b.blockId) continue
+    if (b.type === 'paragraph' && typeof b.paraId === 'string' && b.paraId) {
+      b.blockId = `blk_${b.paraId}`
+    } else {
+      b.blockId = newBlockId()
+    }
+  }
+}
+
 function compactBodyForSyncV3(body: Record<string, unknown>): void {
   const content = body.content
   if (!Array.isArray(content)) return
@@ -663,6 +686,7 @@ export function snapshotDocumentBodyJson(
     if (!Array.isArray(content)) return cloned
 
     delete cloned.sections
+    ensureBlockIds(cloned)
     compactBodyForSyncV3(cloned)
 
     const outRaw = JSON.stringify(cloned)

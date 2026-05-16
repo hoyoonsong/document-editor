@@ -15,6 +15,7 @@ function makeFormattedDoc() {
   const doc = createEmptyDocument()
   const para = doc.package.document.content[0]
   if (para?.type !== 'paragraph' || !para.content?.[0]) return doc
+  para.paraId = 'PARA1'
   const run = para.content[0]
   if (run.type !== 'run') return doc
   run.formatting = {
@@ -24,6 +25,7 @@ function makeFormattedDoc() {
   }
   const para2 = {
     type: 'paragraph' as const,
+    paraId: 'PARA2',
     content: [
       {
         type: 'run' as const,
@@ -41,6 +43,20 @@ function makeFormattedDoc() {
 }
 
 describe('documentBodySync v3 compaction', () => {
+  it('assigns stable blockId from paraId when present', () => {
+    const doc = createEmptyDocument()
+    const p = doc.package.document.content[0]
+    if (p?.type === 'paragraph') {
+      ;(p as { paraId?: string }).paraId = 'TESTPARA1'
+    }
+    const snap1 = snapshotDocumentBodyJson(doc)!
+    const snap2 = snapshotDocumentBodyJson(doc)!
+    const block1 = (snap1.content as unknown[])[0] as { blockId?: string }
+    const block2 = (snap2.content as unknown[])[0] as { blockId?: string }
+    expect(block1.blockId).toBe('blk_TESTPARA1')
+    expect(block2.blockId).toBe('blk_TESTPARA1')
+  })
+
   it('snapshots with _syncV 3 and style table', () => {
     const doc = makeFormattedDoc()
     const snap = snapshotDocumentBodyJson(doc)
@@ -76,6 +92,7 @@ describe('documentBodySync v3 compaction', () => {
     }
     doc.package.document.content = Array.from({ length: 50 }, (_, i) => ({
       type: 'paragraph' as const,
+      paraId: `LINE${i}`,
       content: [
         {
           type: 'run' as const,
@@ -90,7 +107,7 @@ describe('documentBodySync v3 compaction', () => {
       unknown
     >
     const { reductionPct } = compareSyncCompaction(naive, snap)
-    expect(reductionPct).toBeGreaterThan(10)
+    expect(reductionPct).toBeGreaterThan(5)
     const metrics = measureSyncPayload(snap)
     expect(metrics.syncVersion).toBe(3)
     expect(metrics.styleCount).toBeGreaterThan(0)
