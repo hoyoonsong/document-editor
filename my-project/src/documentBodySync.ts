@@ -11,6 +11,13 @@ import type { Json } from './types/database'
 
 const MAX_JSON_BYTES = 2_400_000
 const PACKAGE_EXTRAS_KEY = '_packageExtras'
+const SYNC_V3 = 3
+
+/** Doc defaults from createEmptyDocument / docDefaults.rPr */
+const DEFAULT_RUN_FORMAT: Record<string, unknown> = {
+  fontSize: 22,
+  fontFamily: { ascii: 'Arial', hAnsi: 'Arial' },
+}
 
 type NumberFormat =
   | 'bullet'
@@ -41,6 +48,13 @@ type SyncedPackageExtras = {
   relationships?: [string, unknown][]
 }
 
+export type SyncPayloadMetrics = {
+  bytes: number
+  syncVersion: number | null
+  styleCount: number
+  blockCount: number
+}
+
 function jsonClone<T>(value: T): T | undefined {
   if (value == null) return undefined
   try {
@@ -48,6 +62,68 @@ function jsonClone<T>(value: T): T | undefined {
   } catch {
     return undefined
   }
+}
+
+/** Stable JSON for hashing and style deduplication keys. */
+export function sortKeysDeep(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(sortKeysDeep)
+  const obj = value as Record<string, unknown>
+  const sorted: Record<string, unknown> = {}
+  for (const k of Object.keys(obj).sort()) {
+    sorted[k] = sortKeysDeep(obj[k])
+  }
+  return sorted
+}
+
+export function canonicalJsonString(value: unknown): string {
+  return JSON.stringify(sortKeysDeep(value))
+}
+
+export async function hashSyncedBodyJson(body: Json | null): Promise<string | null> {
+  if (body == null) return null
+  const str = canonicalJsonString(body)
+  const enc = new TextEncoder().encode(str)
+  const buf = await crypto.subtle.digest('SHA-256', enc)
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+export function syncPayloadByteSize(body: Record<string, unknown> | null): number {
+  if (!body) return 0
+  return new TextEncoder().encode(JSON.stringify(body)).length
+}
+
+export function measureSyncPayload(body: Record<string, unknown> | null): SyncPayloadMetrics {
+  if (!body) {
+    return { bytes: 0, syncVersion: null, styleCount: 0, blockCount: 0 }
+  }
+  const syncVersion =
+    typeof body._syncV === 'number' ? body._syncV : null
+  const styles = body._styles
+  const styleCount =
+    styles && typeof styles === 'object' && !Array.isArray(styles)
+      ? Object.keys(styles as Record<string, unknown>).length
+      : 0
+  const content = body.content
+  return {
+    bytes: syncPayloadByteSize(body),
+    syncVersion,
+    styleCount,
+    blockCount: Array.isArray(content) ? content.length : 0,
+  }
+}
+
+export function compareSyncCompaction(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): { beforeBytes: number; afterBytes: number; reductionPct: number } {
+  const beforeBytes = syncPayloadByteSize(before)
+  const afterBytes = syncPayloadByteSize(after)
+  const reductionPct =
+    beforeBytes > 0 ? Math.round((1 - afterBytes / beforeBytes) * 100) : 0
+  return { beforeBytes, afterBytes, reductionPct }
 }
 
 function mapEntries(map: unknown): [string, unknown][] | undefined {
@@ -98,6 +174,185 @@ function restorePackageExtras(base: Document, body: Record<string, unknown>) {
     base.package.relationships = new Map(
       e.relationships,
     ) as Document['package']['relationships']
+}
+
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  return canonicalJsonString(a) === canonicalJsonString(b)
+}
+
+function mergeFormatting(
+  base: Record<string, unknown>,
+  override: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (!override) return { ...base }
+  const out = { ...base }
+  for (const [k, v] of Object.entries(override)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && typeof out[k] === 'object' && out[k]) {
+      out[k] = { ...(out[k] as Record<string, unknown>), ...(v as Record<string, unknown>) }
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+function stripDefaultFormatting(
+  fmt: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!fmt) return undefined
+  const stripped: Record<string, unknown> = { ...fmt }
+
+  if (stripped.fontSize === DEFAULT_RUN_FORMAT.fontSize) delete stripped.fontSize
+  if (stripped.fontSizeCs === DEFAULT_RUN_FORMAT.fontSize) delete stripped.fontSizeCs
+  if (stripped.bold === false) delete stripped.bold
+  if (stripped.italic === false) delete stripped.italic
+
+  const ff = stripped.fontFamily as Record<string, unknown> | undefined
+  const defFf = DEFAULT_RUN_FORMAT.fontFamily as Record<string, unknown>
+  if (
+    ff &&
+    ff.ascii === defFf.ascii &&
+    ff.hAnsi === defFf.hAnsi &&
+    !ff.eastAsia &&
+    !ff.cs &&
+    !ff.asciiTheme
+  ) {
+    delete stripped.fontFamily
+  }
+
+  return Object.keys(stripped).length > 0 ? stripped : undefined
+}
+
+function applyDefaultFormatting(
+  fmt: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!fmt || Object.keys(fmt).length === 0) return undefined
+  return mergeFormatting(DEFAULT_RUN_FORMAT, fmt)
+}
+
+function walkInlineNodes(
+  nodes: unknown[],
+  visit: (n: Record<string, unknown>) => void,
+): void {
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue
+    const n = node as Record<string, unknown>
+    if (n.type === 'run') {
+      visit(n)
+    } else if (n.type === 'hyperlink' && Array.isArray(n.children)) {
+      walkInlineNodes(n.children, visit)
+    }
+  }
+}
+
+function walkBlockContent(
+  blocks: unknown[],
+  visitInline: (n: Record<string, unknown>) => void,
+  visitParagraph?: (p: Record<string, unknown>) => void,
+): void {
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue
+    const b = block as Record<string, unknown>
+    if (b.type === 'paragraph') {
+      if (visitParagraph) visitParagraph(b)
+      if (Array.isArray(b.content)) walkInlineNodes(b.content, visitInline)
+    } else if (b.type === 'table' && Array.isArray(b.content)) {
+      for (const row of b.content) {
+        if (!row || typeof row !== 'object') continue
+        const cells = (row as Record<string, unknown>).content
+        if (!Array.isArray(cells)) continue
+        for (const cell of cells) {
+          if (!cell || typeof cell !== 'object') continue
+          const cellContent = (cell as Record<string, unknown>).content
+          if (Array.isArray(cellContent)) {
+            walkBlockContent(cellContent, visitInline, visitParagraph)
+          }
+        }
+      }
+    } else if (Array.isArray(b.content)) {
+      walkBlockContent(b.content, visitInline, visitParagraph)
+    }
+  }
+}
+
+function compactBodyForSyncV3(body: Record<string, unknown>): void {
+  const content = body.content
+  if (!Array.isArray(content)) return
+
+  const styleTable: Record<string, Record<string, unknown>> = {}
+  const styleKeyToId = new Map<string, string>()
+  let styleCounter = 0
+
+  const internStyle = (fmt: Record<string, unknown> | undefined): string | undefined => {
+    const stripped = stripDefaultFormatting(fmt)
+    if (!stripped) return undefined
+    const key = canonicalJsonString(stripped)
+    let id = styleKeyToId.get(key)
+    if (!id) {
+      id = `s${styleCounter++}`
+      styleKeyToId.set(key, id)
+      styleTable[id] = stripped
+    }
+    return id
+  }
+
+  walkBlockContent(
+    content,
+    (run) => {
+      const fmt = run.formatting as Record<string, unknown> | undefined
+      const styleId = internStyle(fmt)
+      if (styleId) {
+        run.styleId = styleId
+        delete run.formatting
+      } else {
+        delete run.formatting
+        delete run.styleId
+      }
+    },
+    (para) => {
+      if (para.listRendering != null && readNumPr(para)) {
+        delete para.listRendering
+      }
+    },
+  )
+
+  if (Object.keys(styleTable).length > 0) {
+    body._styles = styleTable
+  } else {
+    delete body._styles
+  }
+  body._syncV = SYNC_V3
+}
+
+/** Expand v3 compact snapshot to editor-shaped body (v2 compatible). */
+export function expandSyncedBodyJson(body: Record<string, unknown>): Record<string, unknown> {
+  if (body._syncV !== SYNC_V3) return body
+
+  const expanded = structuredClone(body) as Record<string, unknown>
+  const styles = expanded._styles as Record<string, Record<string, unknown>> | undefined
+  delete expanded._styles
+  delete expanded._syncV
+
+  const content = expanded.content
+  if (Array.isArray(content)) {
+    walkBlockContent(content, (run) => {
+      const styleId = run.styleId
+      if (typeof styleId === 'string' && styles?.[styleId]) {
+        run.formatting = applyDefaultFormatting(styles[styleId])
+        delete run.styleId
+      } else {
+        delete run.styleId
+      }
+    })
+
+    const extras = expanded[PACKAGE_EXTRAS_KEY] as SyncedPackageExtras | undefined
+    enrichListRenderingFromNumbering(
+      content,
+      extras?.numbering as NumberingLike | undefined,
+    )
+  }
+
+  return expanded
 }
 
 /** US Letter defaults (matches @eigenpal/docx-core getDefaultSectionProperties). */
@@ -157,13 +412,15 @@ export function rebuildSectionsFromContent(
 function normalizeBodyJson(body: Record<string, unknown>): DocumentBody {
   const merged = structuredClone(body) as unknown as DocumentBody & {
     _syncV?: number
+    _styles?: unknown
   }
   /** Always derive `sections` from `content` so DB rows match compact editor snapshots. */
   merged.sections = rebuildSectionsFromContent(
     merged.content ?? [],
     merged.finalSectionProperties,
   )
-  delete merged._syncV
+  delete (merged as unknown as Record<string, unknown>)._syncV
+  delete (merged as unknown as Record<string, unknown>)._styles
   return merged
 }
 
@@ -345,14 +602,19 @@ function enrichListRenderingFromNumbering(
   visit(content)
 }
 
+function prepareBodyRecord(bodyJson: Json | null): Record<string, unknown> | null {
+  if (bodyJson == null || typeof bodyJson !== 'object' || Array.isArray(bodyJson))
+    return null
+  return expandSyncedBodyJson(bodyJson as Record<string, unknown>)
+}
+
 /**
  * Build a loadable `Document` from synced `doc_body_json` (same shape as
  * `package.document`). Used when there is no `.docx` in Storage yet.
  */
 export function documentFromSyncedBodyJson(bodyJson: Json | null): Document | null {
-  if (bodyJson == null || typeof bodyJson !== 'object' || Array.isArray(bodyJson))
-    return null
-  const o = bodyJson as Record<string, unknown>
+  const o = prepareBodyRecord(bodyJson)
+  if (!o) return null
   if (o._truncated === true || o._error) return null
   const content = o.content
   if (!Array.isArray(content) || content.length === 0) return null
@@ -399,11 +661,11 @@ export function snapshotDocumentBodyJson(
 
     const content = cloned.content
     if (!Array.isArray(content)) return cloned
-    enrichListRenderingFromNumbering(content, doc.package.numbering)
 
-    const compact: Record<string, unknown> = { ...cloned, _syncV: 2 }
-    delete compact.sections
-    const outRaw = JSON.stringify(compact)
+    delete cloned.sections
+    compactBodyForSyncV3(cloned)
+
+    const outRaw = JSON.stringify(cloned)
     if (outRaw.length > MAX_JSON_BYTES) {
       return {
         _truncated: true,
@@ -426,7 +688,7 @@ function walkBlocks(blocks: unknown[], out: string[]): void {
     if (block.type === 'paragraph' && Array.isArray(block.content)) {
       for (const run of block.content) {
         if (!run || typeof run !== 'object') continue
-        const r = run as { type?: string; content?: unknown[] }
+        const r = run as { type?: string; content?: unknown[]; styleId?: string }
         if (r.type === 'run' && Array.isArray(r.content)) {
           for (const item of r.content) {
             if (!item || typeof item !== 'object') continue
@@ -450,9 +712,10 @@ function walkBlocks(blocks: unknown[], out: string[]): void {
 export function plainTextFromDocBodyJson(json: Json | null): string {
   if (json == null) return ''
   if (typeof json === 'string') return json
-  if (typeof json !== 'object' || Array.isArray(json)) return ''
 
-  const o = json as Record<string, unknown>
+  const o = prepareBodyRecord(json)
+  if (!o) return ''
+
   if (typeof o.plainFallback === 'string') return o.plainFallback
 
   const content = o.content
@@ -461,3 +724,13 @@ export function plainTextFromDocBodyJson(json: Json | null): string {
   walkBlocks(content, parts)
   return parts.join('').replace(/\n+$/, '')
 }
+
+/** Round-trip helper for tests: snapshot then expand to expanded v2-shaped JSON. */
+export function expandSnapshotForRead(
+  snapshot: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!snapshot) return null
+  return expandSyncedBodyJson(snapshot)
+}
+
+export { deepEqualJson as syncBodiesEqual }

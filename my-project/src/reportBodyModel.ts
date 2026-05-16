@@ -1,4 +1,5 @@
 import type { Json } from './types/database'
+import { expandSyncedBodyJson } from './documentBodySync'
 
 export type ReportTextPiece = {
   text: string
@@ -241,7 +242,7 @@ export function extractReportParagraphs(docBody: Json | null): ReportParagraph[]
   if (docBody == null || typeof docBody !== 'object' || Array.isArray(docBody))
     return []
 
-  const root = docBody as Record<string, unknown>
+  const root = expandSyncedBodyJson(docBody as Record<string, unknown>)
   const content = root.content
   if (!Array.isArray(content)) return []
 
