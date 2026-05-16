@@ -1,0 +1,2 @@
+function t(){return Math.floor(Math.random()*4294967296).toString(16).toUpperCase().padStart(8,"0")}export{t as a};//# sourceMappingURL=chunk-JAESJY4P.mjs.map
+//# sourceMappingURL=chunk-JAESJY4P.mjs.map

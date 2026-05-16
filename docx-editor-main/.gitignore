@@ -1,8 +1,9 @@
 # Dependencies
 node_modules/
 
-# Build outputs
-dist/
+# Build outputs (repo root only — package dist/ dirs must not be ignored so
+# `packages/*/dist` can be committed for consumers, or built in CI / Vercel.)
+/dist/
 
 # OS files
 .DS_Store

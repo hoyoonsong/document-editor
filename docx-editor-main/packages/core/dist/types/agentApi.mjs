@@ -1,0 +1,2 @@
+export{g as DEFAULT_AI_ACTIONS,d as comparePositions,a as createCollapsedRange,h as createCommand,b as createRange,i as default,f as getActionDescription,e as getActionLabel,c as isPositionInRange}from'../chunk-PFVAC4SA.mjs';import'../chunk-V57JCP3U.mjs';//# sourceMappingURL=agentApi.mjs.map
+//# sourceMappingURL=agentApi.mjs.map

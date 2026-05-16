@@ -1,0 +1,1 @@
+export{a as DocxReviewer}from'./chunk-BDHS4WRJ.mjs';export{m as createReviewerBridge}from'./chunk-CPJV53R6.mjs';export{a as docxAgentTools,b as executeToolCall,c as getToolDisplayName,d as getToolSchemas}from'./chunk-24MVJKCP.mjs';

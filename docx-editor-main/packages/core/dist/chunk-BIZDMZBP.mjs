@@ -1,0 +1,2 @@
+import {D,C}from'./chunk-Q2LV2G2C.mjs';var t=new D(C());t.buildSchema();t.initializeRuntime();var s=t,n=t.getSchema();export{s as a,n as b};//# sourceMappingURL=chunk-BIZDMZBP.mjs.map
+//# sourceMappingURL=chunk-BIZDMZBP.mjs.map

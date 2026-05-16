@@ -1,0 +1,2 @@
+'use strict';var chunk6MUMM46D_js=require('./chunk-6MUMM46D.js');var t=new chunk6MUMM46D_js.D(chunk6MUMM46D_js.C());t.buildSchema();t.initializeRuntime();var s=t,n=t.getSchema();exports.a=s;exports.b=n;//# sourceMappingURL=chunk-AKBOTJBS.js.map
+//# sourceMappingURL=chunk-AKBOTJBS.js.map

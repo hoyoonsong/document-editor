@@ -1,0 +1,2 @@
+export{j as serializeComments,g as serializeDocument,f as serializeDocumentBody,h as serializeHeaderFooter,c as serializeParagraph,b as serializeRun,e as serializeSectionProperties,d as serializeTable}from'../../chunk-2UEFTWAQ.mjs';import'../../chunk-JAESJY4P.mjs';import'../../chunk-V57JCP3U.mjs';//# sourceMappingURL=index.mjs.map
+//# sourceMappingURL=index.mjs.map

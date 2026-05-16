@@ -1,0 +1,2 @@
+var t=["square","tight","through"],e=["behind","inFront"],o=[...t,...e];function i(n){return !!n&&o.includes(n)}function r(n){return n==="behind"||n==="inFront"}function s(n){return !!n&&t.includes(n)}export{i as a,r as b,s as c};//# sourceMappingURL=chunk-X4K7TJJL.mjs.map
+//# sourceMappingURL=chunk-X4K7TJJL.mjs.map

@@ -1,0 +1,2 @@
+function d(o,a){let t=o?{...o}:{},n=a,r=[["ascii","asciiTheme"],["hAnsi","hAnsiTheme"],["eastAsia","eastAsiaTheme"],["cs","csTheme"]],s=new Set;for(let[e,i]of r)s.add(e),s.add(i),(n[e]!==void 0||n[i]!==void 0)&&(delete t[e],delete t[i],n[e]!==void 0&&(t[e]=n[e]),n[i]!==void 0&&(t[i]=n[i]));for(let e of Object.keys(n))!s.has(e)&&n[e]!==void 0&&(t[e]=n[e]);return t}export{d as a};//# sourceMappingURL=chunk-T74XV7OS.mjs.map
+//# sourceMappingURL=chunk-T74XV7OS.mjs.map
