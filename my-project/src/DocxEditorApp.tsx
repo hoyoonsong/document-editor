@@ -34,6 +34,13 @@ import {
   hashSyncedBodyJson,
   canonicalJsonString,
 } from "./documentBodySync";
+import { DocumentShareDialog } from "./components/DocumentShareDialog";
+import {
+  canEditDocument,
+  resolveDocumentAccessRole,
+  type DocumentAccessRole,
+  type LinkAccess,
+} from "./lib/documentShare";
 import type { Json } from "./types/database";
 
 /** Realtime / REST often return `bigint` columns as string; normalize for revision compares. */
@@ -218,7 +225,6 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   > | null>(null);
   /** Bumped only on successful Storage checkpoints (touch_document_storage RPC). */
   const storageRevisionRef = useRef(0);
-  const remoteApplyInFlightRef = useRef(false);
   const activeIdRef = useRef(initialTabId);
   const tabsRef = useRef<DocTab[]>([{ id: initialTabId, label: "Tab 1" }]);
 
@@ -244,6 +250,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     "idle" | "saving" | "saved" | "error"
   >("idle");
   const [checkpointError, setCheckpointError] = useState<string | null>(null);
+  const [accessRole, setAccessRole] = useState<DocumentAccessRole>("owner");
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const documentOwnerIdRef = useRef<string | null>(null);
+
+  const canEdit = canEditDocument(accessRole);
+  const canShare =
+    accessRole === "owner" || accessRole === "editor";
 
   const [cloudHydrated, setCloudHydrated] = useState(() => !cloudDocumentId);
   /** Bump so DocxEditor remounts after cloud buffer is known (avoids PM/save desync). */
@@ -277,6 +290,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const ignoreEditorChangeRef = useRef(false);
   const syncBodyInFlightRef = useRef(false);
   const lastSyncedBodyHashRef = useRef<string | null>(null);
+  /** Revision we just wrote — skip reloading our own Realtime echo. */
+  const pendingLocalTextRevRef = useRef<number | null>(null);
+  const remoteApplyDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const lastEditAtRef = useRef(0);
   const lastBodySyncCompletedAtRef = useRef(0);
   const persistedWorkspaceTabBodiesRef = useRef<Record<string, Json | null>>({});
@@ -315,6 +333,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [outlineItems]);
 
   const cloudMode = Boolean(cloudDocumentId && user?.id);
+
+  const documentStoragePath = useCallback(() => {
+    const ownerId = documentOwnerIdRef.current ?? user?.id;
+    if (!ownerId || !cloudDocumentId) return null;
+    return `${ownerId}/${cloudDocumentId}.docx`;
+  }, [cloudDocumentId, user?.id]);
 
   const mergePresencePeer = useCallback(
     (row: { src: string; uid?: string; paraId?: string | null }) => {
@@ -404,14 +428,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const plaintextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const broadcastChannelRef = useRef<RealtimeChannel | null>(null);
   /** Debounce postgres `documents` UPDATE → resync (same pattern as AI report `loadReport`). */
-  const dbResyncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
   const cursorBroadcastThrottleRef = useRef(0);
   const didPostHydratePlaintextRef = useRef(false);
 
   const runCloudCheckpoint = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return;
+    if (!cloudDocumentId || !user?.id || !canEdit) return;
     const ref = editorRef.current;
     if (!ref) return;
     flushTelemetryPending();
@@ -433,7 +454,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       setSaveStatus("error");
       return;
     }
-    const path = `${user.id}/${cloudDocumentId}.docx`;
+    const path = documentStoragePath();
+    if (!path) {
+      const msg = "Could not resolve storage path for this document.";
+      setCheckpointError(msg);
+      setSaveStatus("error");
+      return;
+    }
     const { error } = await supabase.storage
       .from("documents")
       .upload(path, buf, {
@@ -491,10 +518,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       void bc?.send({
         type: "broadcast",
         event: "storage_checkpoint",
-        payload: { storage_revision: storRev },
+        payload: { storage_revision: storRev, src: editorSessionId },
       });
     }
-    if (textRev != null) serverBodyRevRef.current = textRev;
+    if (textRev != null) {
+      if (!skipBodyJson) pendingLocalTextRevRef.current = textRev;
+      serverBodyRevRef.current = textRev;
+    }
     if (!skipBodyJson && bodyHash) {
       lastSyncedBodyHashRef.current = bodyHash;
       lastBodySyncCompletedAtRef.current = Date.now();
@@ -526,8 +556,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     await supabase
       .from("documents")
       .update({ workspace_json: workspace as unknown as Json })
-      .eq("id", cloudDocumentId)
-      .eq("owner_id", user.id);
+      .eq("id", cloudDocumentId);
     lastPersistedWorkspaceHashRef.current = workspaceHash;
     if (tabsRef.current.length > 1) {
       persistedWorkspaceTabBodiesRef.current = { ...workspace.tabBodies };
@@ -545,7 +574,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     } catch {
       /* ignore */
     }
-  }, [cloudDocumentId, user, flushTelemetryPending, editorSessionId]);
+  }, [
+    cloudDocumentId,
+    user,
+    canEdit,
+    documentStoragePath,
+    flushTelemetryPending,
+    editorSessionId,
+  ]);
 
   const scheduleCloudCheckpoint = useCallback(() => {
     if (!cloudDocumentId || !user?.id) return;
@@ -592,7 +628,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [cloudMode, snapshotActiveTabBodyJson]);
 
   const persistCloudWorkspace = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return;
+    if (!cloudDocumentId || !user?.id || !canEdit) return;
     const activeId = activeIdRef.current;
     const tabBodyHashes: Record<string, string> = {};
     for (const [id, tabBody] of Object.entries(tabBodyJsonsRef.current)) {
@@ -618,8 +654,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const { error } = await supabase
       .from("documents")
       .update({ workspace_json: workspace as unknown as Json })
-      .eq("id", cloudDocumentId)
-      .eq("owner_id", user.id);
+      .eq("id", cloudDocumentId);
     if (error) {
       console.warn("workspace_json:", error.message);
       return;
@@ -629,7 +664,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       persistedWorkspaceTabBodiesRef.current = { ...workspace.tabBodies };
       persistedTabBodyHashesRef.current = { ...tabBodyHashes };
     }
-  }, [cloudDocumentId, user]);
+  }, [cloudDocumentId, user, canEdit]);
 
   const scheduleCloudWorkspaceSave = useCallback(() => {
     if (!cloudDocumentId || !user?.id) return;
@@ -642,7 +677,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [cloudDocumentId, user?.id, persistCloudWorkspace]);
 
   const runDocumentBodySync = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return;
+    if (!cloudDocumentId || !user?.id || !canEdit) return;
     const ref = editorRef.current;
     if (!ref) return;
     /** Do not require a ProseMirror view — `getDocument()` is enough (matches checkpoint / AI report DB writes). */
@@ -675,15 +710,22 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       );
       if (error) {
         console.warn("sync_document_body_json:", error.message);
+        setCheckpointError(error.message);
+        setSaveStatus("error");
         return;
       }
       const r = asRevision(rev);
-      if (r != null) serverBodyRevRef.current = r;
+      if (r != null) {
+        pendingLocalTextRevRef.current = r;
+        serverBodyRevRef.current = r;
+      }
       if (bodyHash) {
         lastSyncedBodyHashRef.current = bodyHash;
         lastBodySyncCompletedAtRef.current = Date.now();
       }
       bodyDirtyRef.current = false;
+      setCheckpointError(null);
+      setSaveStatus("saved");
       if (import.meta.env.DEV) {
         const bytes = new TextEncoder().encode(JSON.stringify(body)).length;
         console.debug("[sync] doc_body_json", { bytes, syncV: (body as Record<string, unknown>)._syncV });
@@ -703,7 +745,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     } finally {
       syncBodyInFlightRef.current = false;
     }
-  }, [cloudDocumentId, user?.id, editorSessionId]);
+  }, [cloudDocumentId, user?.id, canEdit, editorSessionId]);
 
   const flushBodySyncNow = useCallback(() => {
     if (plaintextTimerRef.current) {
@@ -714,7 +756,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [runDocumentBodySync]);
 
   const loadSyncedBodyDocument = useCallback(
-    (doc: Document, textRevision: number, storageRevision?: number | null) => {
+    (
+      doc: Document,
+      textRevision: number,
+      storageRevision?: number | null,
+      opts?: { remount?: boolean },
+    ) => {
       const tid = activeIdRef.current;
       if (tabBuffersRef.current[tid] !== undefined) {
         setTabBuffers((prev) => {
@@ -726,17 +773,16 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
       ignoreEditorChangeRef.current = true;
       bodyDirtyRef.current = false;
-      const immediateDoc = cloneDocumentForSeed(doc);
       const seedDoc = cloneDocumentForSeed(doc);
       currentCommentsRef.current = (doc.package.document.comments ??
         []) as Comment[];
 
-      // Drive the editor like the report: row JSON -> React state -> rendered editor.
-      // The imperative load gives an immediate update; the key bump guarantees the
-      // visible editor is remounted with the latest `document` prop if PM misses it.
-      editorRef.current?.loadDocument(immediateDoc);
       setCloudSeedDocument(seedDoc);
-      setCloudEditorMountKey((k) => k + 1);
+      if (opts?.remount) {
+        setCloudEditorMountKey((k) => k + 1);
+      } else {
+        editorRef.current?.loadDocument(cloneDocumentForSeed(doc));
+      }
 
       const body = bodyJsonWithComments(
         (snapshotDocumentBodyJson(doc) ?? null) as Json | null,
@@ -764,70 +810,118 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     [],
   );
 
+  const isActivelyEditing = useCallback(() => {
+    return (
+      bodyDirtyRef.current &&
+      Date.now() - lastEditAtRef.current < 2_000
+    );
+  }, []);
+
+  /**
+   * Pull latest `doc_body_json` from Postgres (Realtime payloads often omit large JSON).
+   */
   const applyRemoteBodyIfSteady = useCallback(
-    async (hintRev: number | null, embeddedJson: Json | null | undefined) => {
+    async (
+      hintRev: number | null,
+      embeddedJson?: Json | null,
+      opts?: { remount?: boolean },
+    ) => {
       if (!cloudDocumentId || !user?.id) return;
+      if (isActivelyEditing()) return;
+
+      if (
+        hintRev != null &&
+        Number.isFinite(hintRev) &&
+        hintRev <= serverBodyRevRef.current
+      ) {
+        return;
+      }
+
+      if (
+        hintRev != null &&
+        hintRev === pendingLocalTextRevRef.current
+      ) {
+        serverBodyRevRef.current = hintRev;
+        pendingLocalTextRevRef.current = null;
+        return;
+      }
 
       let tr = hintRev;
-      let json = embeddedJson;
+      let json: Json | null | undefined = embeddedJson;
+      let sr: number | null = null;
 
-      if (tr == null || json === undefined) {
+      const needsFetch =
+        tr == null ||
+        json == null ||
+        json === undefined ||
+        typeof json !== "object";
+
+      if (needsFetch) {
         const { data, error } = await supabase
           .from("documents")
-          .select("doc_body_json, text_sync_revision")
+          .select("doc_body_json, text_sync_revision, storage_revision")
           .eq("id", cloudDocumentId)
-          .eq("owner_id", user.id)
           .maybeSingle();
-        if (error || !data) return;
+        if (error || !data) {
+          if (import.meta.env.DEV) {
+            console.warn("[collab] fetch doc row:", error?.message);
+          }
+          return;
+        }
         tr = asRevision(data.text_sync_revision);
-        if (tr == null) return;
+        sr = asRevision(data.storage_revision);
         json = (data.doc_body_json ?? null) as Json | null;
       }
 
-      if (tr == null || !Number.isFinite(tr) || tr <= serverBodyRevRef.current)
+      if (tr == null || !Number.isFinite(tr) || tr <= serverBodyRevRef.current) {
         return;
+      }
+
+      if (tr === pendingLocalTextRevRef.current) {
+        serverBodyRevRef.current = tr;
+        pendingLocalTextRevRef.current = null;
+        return;
+      }
+
+      const bodyHash = json ? await hashSyncedBodyJson(json as Json) : null;
+      if (bodyHash != null && bodyHash === lastSyncedBodyHashRef.current) {
+        serverBodyRevRef.current = tr;
+        if (sr != null && sr > storageRevisionRef.current) {
+          storageRevisionRef.current = sr;
+        }
+        return;
+      }
 
       const doc = documentFromSyncedBodyJson(json as Json);
-      if (!doc) return;
-      loadSyncedBodyDocument(doc, tr);
+      if (!doc) {
+        serverBodyRevRef.current = tr;
+        return;
+      }
+
+      if (import.meta.env.DEV) {
+        console.debug("[collab] apply remote body", { tr, remount: opts?.remount });
+      }
+
+      loadSyncedBodyDocument(doc, tr, sr, { remount: opts?.remount ?? true });
     },
-    [cloudDocumentId, user, loadSyncedBodyDocument],
+    [cloudDocumentId, user, loadSyncedBodyDocument, isActivelyEditing],
   );
 
-  const applyDocumentRowSnapshot = useCallback(
-    (row: {
-      storage_revision?: unknown;
-      text_sync_revision?: unknown;
-      doc_body_json?: unknown;
-    }) => {
-      const sr = asRevision(row.storage_revision);
-      const tr = asRevision(row.text_sync_revision);
-      if (tr == null || tr <= serverBodyRevRef.current) return false;
-
-      const doc = documentFromSyncedBodyJson(
-        (row.doc_body_json ?? null) as Json,
-      );
-      if (!doc) return false;
-      loadSyncedBodyDocument(doc, tr, sr);
-      return true;
+  const scheduleRemoteBodyApply = useCallback(
+    (
+      hintRev: number | null,
+      embeddedJson?: Json | null,
+      opts?: { remount?: boolean },
+    ) => {
+      if (remoteApplyDebounceRef.current) {
+        clearTimeout(remoteApplyDebounceRef.current);
+      }
+      remoteApplyDebounceRef.current = setTimeout(() => {
+        remoteApplyDebounceRef.current = null;
+        void applyRemoteBodyIfSteady(hintRev, embeddedJson, opts);
+      }, 16);
     },
-    [loadSyncedBodyDocument],
-  );
-
-  /** Skip Realtime resync when revisions are already applied (our own save echo). */
-  const isDocumentRowAlreadyApplied = useCallback(
-    (row: Record<string, unknown>) => {
-      const tr = asRevision(row.text_sync_revision);
-      const sr = asRevision(row.storage_revision);
-      const bodyAhead =
-        tr != null && Number.isFinite(tr) && tr > serverBodyRevRef.current;
-      const storageAhead =
-        sr != null &&
-        Number.isFinite(sr) &&
-        sr > storageRevisionRef.current;
-      return !bodyAhead && !storageAhead;
-    },
-    [],
+    [applyRemoteBodyIfSteady],
   );
 
   const BODY_SYNC_TYPING_MS = 280;
@@ -854,9 +948,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
   /** Coalesced typing save: body sync + checkpoint; workspace only on tab ops / checkpoint. */
   const scheduleCloudPersist = useCallback(() => {
+    if (!canEdit) return;
     schedulePlaintextSync();
     scheduleCloudCheckpoint();
-  }, [schedulePlaintextSync, scheduleCloudCheckpoint]);
+  }, [canEdit, schedulePlaintextSync, scheduleCloudCheckpoint]);
 
   useEffect(() => {
     didPostHydratePlaintextRef.current = false;
@@ -895,72 +990,23 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     runDocumentBodySync,
   ]);
 
-  const applyRemoteStorageBuffer = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return;
-    if (remoteApplyInFlightRef.current) return;
-    remoteApplyInFlightRef.current = true;
-    try {
-      const path = `${user.id}/${cloudDocumentId}.docx`;
-      const { data: blob, error } = await supabase.storage
-        .from("documents")
-        .download(path);
-      if (error || !blob) return;
-      const ab = await blob.arrayBuffer();
-      await writeCloudDraft(user.id, cloudDocumentId, ab, {
-        storageRevision: storageRevisionRef.current,
-      }).catch(() => {});
-      const ref = editorRef.current;
-      if (ref) {
-        setCloudSeedDocument(null);
-        ignoreEditorChangeRef.current = true;
-        await ref.loadDocumentBuffer(ab);
-        setCloudEditorMountKey((k) => k + 1);
-        bodyDirtyRef.current = false;
-      }
-    } finally {
-      remoteApplyInFlightRef.current = false;
-    }
-  }, [cloudDocumentId, user?.id]);
-
   const resyncEditorIfServerAhead = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return;
+    if (!cloudDocumentId || !user?.id || bodyDirtyRef.current) return;
     const { data, error } = await supabase
       .from("documents")
       .select("storage_revision, text_sync_revision, doc_body_json")
       .eq("id", cloudDocumentId)
-      .eq("owner_id", user.id)
       .maybeSingle();
     if (error || !data) return;
-    if (applyDocumentRowSnapshot(data)) return;
-
-    const sr = asRevision(data.storage_revision);
     const tr = asRevision(data.text_sync_revision);
-    const bodyJson = (data.doc_body_json ?? null) as Json | null;
+    if (tr != null && tr > serverBodyRevRef.current) {
+      await applyRemoteBodyIfSteady(tr, null, { remount: true });
+    }
+    const sr = asRevision(data.storage_revision);
     if (sr != null && sr > storageRevisionRef.current) {
       storageRevisionRef.current = sr;
-      await applyRemoteStorageBuffer();
-      if (tr != null) serverBodyRevRef.current = tr;
-      return;
     }
-
-    if (tr != null && tr > serverBodyRevRef.current) {
-      await applyRemoteBodyIfSteady(tr, bodyJson ?? undefined);
-    }
-  }, [
-    cloudDocumentId,
-    user,
-    applyRemoteStorageBuffer,
-    applyRemoteBodyIfSteady,
-    applyDocumentRowSnapshot,
-  ]);
-
-  const scheduleResyncFromDb = useCallback(() => {
-    if (dbResyncDebounceRef.current) clearTimeout(dbResyncDebounceRef.current);
-    dbResyncDebounceRef.current = setTimeout(() => {
-      dbResyncDebounceRef.current = null;
-      void resyncEditorIfServerAhead();
-    }, 16);
-  }, [resyncEditorIfServerAhead]);
+  }, [cloudDocumentId, user, applyRemoteBodyIfSteady]);
 
   useEffect(() => {
     if (saveStatus !== "saved") return;
@@ -1001,11 +1047,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       } | null;
       if (!data || data.src === editorSessionId) return;
       if (data.t === "body_sync") {
-        void applyRemoteBodyIfSteady(asRevision(data.tr), data.body ?? null);
+        scheduleRemoteBodyApply(asRevision(data.tr), data.body ?? null, {
+          remount: true,
+        });
         return;
       }
-      if (data.t !== "checkpoint") return;
-      void scheduleResyncFromDb();
+      if (data.t === "checkpoint") {
+        scheduleRemoteBodyApply(null, null, { remount: true });
+      }
     };
     return () => {
       if (sameOriginDocChannelRef.current === bc) {
@@ -1018,8 +1067,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudHydrated,
     cloudMode,
     editorSessionId,
-    applyRemoteBodyIfSteady,
-    scheduleResyncFromDb,
+    scheduleRemoteBodyApply,
   ]);
 
   useEffect(() => {
@@ -1049,10 +1097,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     if (!user?.id) return;
 
     setCloudHydrated(false);
+    setAccessRole("owner");
+    documentOwnerIdRef.current = null;
     setTabBuffers({});
     setTabBodyJsons({});
     setCloudSeedDocument(null);
     lastSyncedBodyHashRef.current = null;
+    pendingLocalTextRevRef.current = null;
     lastBodySyncCompletedAtRef.current = 0;
     persistedWorkspaceTabBodiesRef.current = {};
     persistedTabBodyHashesRef.current = {};
@@ -1066,16 +1117,25 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         const { data: row, error } = await supabase
           .from("documents")
           .select(
-            "id,title,owner_id,updated_at,storage_revision,text_sync_revision,doc_body_json,workspace_json",
+            "id,title,owner_id,link_access,updated_at,storage_revision,text_sync_revision,doc_body_json,workspace_json",
           )
           .eq("id", cloudDocumentId)
           .maybeSingle();
 
         if (cancelled) return;
-        if (error || !row || row.owner_id !== user.id) {
+        if (error || !row) {
           navigate("/", { replace: true });
           return;
         }
+        documentOwnerIdRef.current = row.owner_id;
+        const role = await resolveDocumentAccessRole(
+          cloudDocumentId,
+          user.id,
+          row.owner_id,
+          (row.link_access as LinkAccess) ?? "restricted",
+        );
+        if (cancelled) return;
+        setAccessRole(role);
         storageRevisionRef.current = asRevision(row.storage_revision) ?? 0;
         serverBodyRevRef.current =
           asRevision(
@@ -1138,7 +1198,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
         let storageBuf: ArrayBuffer | null = null;
         if (!jsonDoc) {
-          const path = `${user.id}/${cloudDocumentId}.docx`;
+          const path = `${row.owner_id}/${cloudDocumentId}.docx`;
           const { data: blob, error: dlErr } = await supabase.storage
             .from("documents")
             .download(path);
@@ -1196,15 +1256,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    if (!cloudDocumentId || !user?.id || !cloudHydrated) return;
+    if (!cloudDocumentId || !user?.id || !cloudHydrated || !canEdit) return;
     if (documentTitle === persistedTitleRef.current) return;
     const t = window.setTimeout(() => {
       void (async () => {
         const { error } = await supabase
           .from("documents")
           .update({ title: documentTitle })
-          .eq("id", cloudDocumentId)
-          .eq("owner_id", user.id);
+          .eq("id", cloudDocumentId);
         if (error) {
           console.warn("save title:", error.message);
           setCheckpointError(error.message);
@@ -1217,14 +1276,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       })();
     }, 700);
     return () => clearTimeout(t);
-  }, [documentTitle, cloudDocumentId, user, cloudHydrated]);
+  }, [documentTitle, cloudDocumentId, user, cloudHydrated, canEdit]);
 
   useEffect(() => {
-    if (!cloudHydrated || !cloudMode) return;
+    if (!cloudHydrated || !cloudMode || !canEdit) return;
     if (!bodyDirtyRef.current && loadedFromBodyJsonRef.current) return;
     const t = window.setTimeout(() => void runCloudCheckpoint(), 90);
     return () => clearTimeout(t);
-  }, [cloudHydrated, cloudMode, runCloudCheckpoint]);
+  }, [cloudHydrated, cloudMode, canEdit, runCloudCheckpoint]);
 
   useEffect(() => {
     const onHidden = () => {
@@ -1284,18 +1343,30 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         },
         ({ new: row }: { new?: Record<string, unknown> }) => {
           if (!row) return;
-          if (applyDocumentRowSnapshot(row)) return;
-          if (isDocumentRowAlreadyApplied(row)) return;
-          void scheduleResyncFromDb();
+          const tr = asRevision(row.text_sync_revision);
+          const sr = asRevision(row.storage_revision);
+          if (tr != null && tr > serverBodyRevRef.current) {
+            scheduleRemoteBodyApply(tr, null, { remount: true });
+          } else if (sr != null && sr > storageRevisionRef.current) {
+            storageRevisionRef.current = sr;
+            scheduleRemoteBodyApply(null, null, { remount: true });
+          }
         },
       )
       .on(
         "broadcast",
         { event: "storage_checkpoint" },
-        ({ payload }: { payload?: { storage_revision?: unknown } }) => {
+        ({
+          payload,
+        }: {
+          payload?: { storage_revision?: unknown; src?: string };
+        }) => {
+          if (payload?.src === editorSessionId) return;
           const sr = asRevision(payload?.storage_revision);
-          if (sr != null && sr <= storageRevisionRef.current) return;
-          void scheduleResyncFromDb();
+          if (sr != null && sr > storageRevisionRef.current) {
+            storageRevisionRef.current = sr;
+          }
+          scheduleRemoteBodyApply(null, null, { remount: true });
         },
       )
       .on(
@@ -1350,9 +1421,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
     return () => {
       if (presenceInterval) clearInterval(presenceInterval);
-      if (dbResyncDebounceRef.current) {
-        clearTimeout(dbResyncDebounceRef.current);
-        dbResyncDebounceRef.current = null;
+      if (remoteApplyDebounceRef.current) {
+        clearTimeout(remoteApplyDebounceRef.current);
+        remoteApplyDebounceRef.current = null;
       }
       broadcastChannelRef.current = null;
       void supabase.removeChannel(ch);
@@ -1362,9 +1433,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudHydrated,
     cloudDocumentId,
     user?.id,
-    scheduleResyncFromDb,
-    applyDocumentRowSnapshot,
-    isDocumentRowAlreadyApplied,
+    scheduleRemoteBodyApply,
     mergePresencePeer,
     editorSessionId,
   ]);
@@ -1950,6 +2019,18 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                 AI report
               </Link>
             ) : null}
+            {cloudMode && canShare ? (
+              <button
+                type="button"
+                className="docx-toolbar-link docx-toolbar-link--btn"
+                onClick={() => setShareDialogOpen(true)}
+              >
+                Share
+              </button>
+            ) : null}
+            {cloudMode && !canEdit ? (
+              <span className="docx-access-badge">View only</span>
+            ) : null}
             {cloudMode && livePresencePeers.length > 0 ? (
               <span
                 className="docx-live-presence"
@@ -2011,7 +2092,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                     </Link>
                   )}
                   documentName={documentTitle}
-                  onDocumentNameChange={setDocumentTitle}
+                  onDocumentNameChange={
+                    canEdit ? setDocumentTitle : undefined
+                  }
+                  readOnly={cloudMode && !canEdit}
                   onShortcutHelp={showShortcutHelp}
                   showOutline={false}
                   showOutlineButton={false}
@@ -2054,7 +2138,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                         embedded
                         railTitle="Sections"
                         collapsed={false}
-                        showAddTab
+                        showAddTab={canEdit}
                         onToggleCollapsed={() => setTabsSidebarCollapsed(true)}
                         tabs={tabs}
                         activeId={activeId}
@@ -2113,6 +2197,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             </div>
           </div>
         </div>
+      ) : null}
+      {cloudDocumentId && user?.id && canShare ? (
+        <DocumentShareDialog
+          documentId={cloudDocumentId}
+          currentUserId={user.id}
+          open={shareDialogOpen}
+          onClose={() => setShareDialogOpen(false)}
+        />
       ) : null}
     </div>
   );

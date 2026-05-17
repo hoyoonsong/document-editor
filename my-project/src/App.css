@@ -4464,3 +4464,269 @@
 .docs-tab-sidebar__plus-spacer {
   width: 36px;
 }
+
+/* Share dialog */
+.share-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(32, 33, 36, 0.45);
+}
+
+.share-dialog {
+  width: min(520px, 100%);
+  max-height: min(90vh, 720px);
+  overflow: auto;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(60, 64, 67, 0.28);
+  padding: 20px 22px 16px;
+}
+
+.share-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.share-dialog__header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+  color: #202124;
+}
+
+.share-dialog__close {
+  border: none;
+  background: transparent;
+  font-size: 24px;
+  line-height: 1;
+  color: #5f6368;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 50%;
+}
+
+.share-dialog__close:hover {
+  background: #f1f3f4;
+}
+
+.share-dialog__label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #3c4043;
+  margin-bottom: 8px;
+}
+
+.share-dialog__input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #dadce0;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.share-dialog__invite-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.share-dialog__select {
+  padding: 8px 10px;
+  border: 1px solid #dadce0;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #fff;
+}
+
+.share-dialog__select--full {
+  width: 100%;
+}
+
+.share-dialog__section {
+  margin-bottom: 18px;
+}
+
+.share-dialog__section h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #5f6368;
+}
+
+.share-dialog__people {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.share-dialog__person {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.share-dialog__avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #e8f0fe;
+  color: #1a73e8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.share-dialog__person-meta {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: #5f6368;
+}
+
+.share-dialog__person-meta strong {
+  color: #202124;
+  font-weight: 500;
+}
+
+.share-dialog__remove {
+  border: none;
+  background: transparent;
+  color: #1a73e8;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 8px;
+}
+
+.share-dialog__remove:hover {
+  background: #e8f0fe;
+  border-radius: 4px;
+}
+
+.share-dialog__hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #80868b;
+}
+
+.share-dialog__error {
+  margin: 0 0 12px;
+  color: #c5221f;
+  font-size: 13px;
+}
+
+.share-dialog__muted {
+  color: #5f6368;
+  font-size: 14px;
+}
+
+.share-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e8eaed;
+}
+
+.share-dialog__btn {
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.share-dialog__btn--primary {
+  background: #1a73e8;
+  color: #fff;
+}
+
+.share-dialog__btn--primary:hover {
+  background: #1765cc;
+}
+
+.share-dialog__btn--primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.share-dialog__btn--ghost {
+  background: #fff;
+  border-color: #dadce0;
+  color: #1a73e8;
+}
+
+.share-dialog__btn--ghost:hover {
+  background: #f8f9fa;
+}
+
+.docx-toolbar-link--btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+
+.docx-access-badge {
+  font-size: 12px;
+  color: #5f6368;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #f1f3f4;
+}
+
+.share-link-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.share-link-page h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+}
+
+.share-link-page__btn {
+  display: inline-block;
+  padding: 10px 18px;
+  background: #1a73e8;
+  color: #fff;
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.share-link-page__btn:hover {
+  background: #1765cc;
+}
+
+.lander-section--shared {
+  margin-top: 8px;
+}
+
+.lander-doc-card__badge {
+  font-size: 11px;
+  color: #5f6368;
+  margin-top: 2px;
+}

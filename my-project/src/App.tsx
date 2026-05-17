@@ -9,6 +9,7 @@ import { DocxEditorPage } from "./pages/DocxEditorPage";
 import { DocumentReportPage } from "./pages/DocumentReportPage";
 import { AdminPage } from "./pages/AdminPage";
 import { SettingsIntegrationsPage } from "./pages/SettingsIntegrationsPage";
+import { ShareLinkPage } from "./pages/ShareLinkPage";
 
 function App() {
   return (
@@ -18,6 +19,7 @@ function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/dashboard" element={<LanderPage />} />
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/d/:shareCode" element={<ShareLinkPage />} />
           <Route
             path="/document/:documentId"
             element={

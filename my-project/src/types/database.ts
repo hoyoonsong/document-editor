@@ -45,6 +45,7 @@ export interface Database {
           title: string
           content_generation: number
           share_code: string | null
+          link_access: 'restricted' | 'link_view' | 'link_edit'
           created_at: string
           updated_at: string
           storage_revision: number
@@ -59,9 +60,30 @@ export interface Database {
           title?: string
           content_generation?: number
           share_code?: string | null
+          link_access?: 'restricted' | 'link_view' | 'link_edit'
           workspace_json?: Json | null
         }
         Update: Partial<Database['public']['Tables']['documents']['Insert']>
+      }
+      document_members: {
+        Row: {
+          id: string
+          document_id: string
+          user_id: string
+          role: 'viewer' | 'commenter' | 'editor'
+          invited_by: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          document_id: string
+          user_id: string
+          role: 'viewer' | 'commenter' | 'editor'
+          invited_by?: string | null
+        }
+        Update: Partial<
+          Database['public']['Tables']['document_members']['Insert']
+        >
       }
       document_flagged_events: {
         Row: {
@@ -189,6 +211,43 @@ export interface Database {
           p_body?: Json | null
         }
         Returns: Json
+      }
+      list_document_members: {
+        Args: { p_document_id: string }
+        Returns: {
+          member_id: string
+          user_id: string
+          role: string
+          email: string | null
+          full_name: string | null
+          created_at: string
+        }[]
+      }
+      invite_document_member: {
+        Args: {
+          p_document_id: string
+          p_email: string
+          p_role?: string
+        }
+        Returns: string
+      }
+      remove_document_member: {
+        Args: {
+          p_document_id: string
+          p_member_user_id: string
+        }
+        Returns: void
+      }
+      update_document_sharing: {
+        Args: {
+          p_document_id: string
+          p_link_access: string
+        }
+        Returns: Json
+      }
+      resolve_document_share_code: {
+        Args: { p_share_code: string }
+        Returns: string
       }
     }
   }

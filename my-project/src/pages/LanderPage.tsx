@@ -8,6 +8,7 @@ type DocRow = {
   id: string;
   title: string;
   updated_at: string;
+  shared?: boolean;
 };
 
 function firstNameFromProfile(
@@ -66,6 +67,7 @@ function greetingForNow(): GreetingCopy {
 export function LanderPage() {
   const { user, profile, loading, signOut } = useAuth();
   const [docs, setDocs] = useState<DocRow[]>([]);
+  const [sharedDocs, setSharedDocs] = useState<DocRow[]>([]);
   const [creating, setCreating] = useState(false);
   const [checkoutErr, setCheckoutErr] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -73,17 +75,45 @@ export function LanderPage() {
   useEffect(() => {
     if (!user?.id) {
       setDocs([]);
+      setSharedDocs([]);
       return;
     }
     let cancelled = false;
     void (async () => {
-      const { data } = await supabase
-        .from("documents")
-        .select("id,title,updated_at")
-        .eq("owner_id", user.id)
-        .order("updated_at", { ascending: false })
-        .limit(24);
-      if (!cancelled && data) setDocs(data as DocRow[]);
+      const [ownedRes, sharedRes] = await Promise.all([
+        supabase
+          .from("documents")
+          .select("id,title,updated_at")
+          .eq("owner_id", user.id)
+          .order("updated_at", { ascending: false })
+          .limit(24),
+        supabase
+          .from("document_members")
+          .select("documents(id,title,updated_at,owner_id)")
+          .eq("user_id", user.id),
+      ]);
+      if (cancelled) return;
+      if (ownedRes.data) setDocs(ownedRes.data as DocRow[]);
+      const shared: DocRow[] = [];
+      for (const row of sharedRes.data ?? []) {
+        const raw = row.documents;
+        const doc = (Array.isArray(raw) ? raw[0] : raw) as
+          | { id: string; title: string; updated_at: string; owner_id: string }
+          | null
+          | undefined;
+        if (!doc || doc.owner_id === user.id) continue;
+        shared.push({
+          id: doc.id,
+          title: doc.title,
+          updated_at: doc.updated_at,
+          shared: true,
+        });
+      }
+      shared.sort(
+        (a, b) =>
+          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
+      setSharedDocs(shared.slice(0, 24));
     })();
     return () => {
       cancelled = true;
@@ -274,6 +304,30 @@ export function LanderPage() {
           </ul>
         )}
       </section>
+
+      {user?.id && sharedDocs.length > 0 ? (
+        <section className="lander-section lander-section--shared">
+          <div className="lander-section__head">
+            <h2>Shared with me</h2>
+          </div>
+          <ul className="lander-doc-grid">
+            {sharedDocs.map((d) => (
+              <li key={d.id}>
+                <Link className="lander-doc-card" to={`/document/${d.id}`}>
+                  <div className="lander-doc-card__thumb" aria-hidden />
+                  <div className="lander-doc-card__meta">
+                    <span className="lander-doc-card__title">{d.title}</span>
+                    <span className="lander-doc-card__badge">Shared</span>
+                    <span className="lander-doc-card__time">
+                      {fmtDate(d.updated_at)}
+                    </span>
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <footer className="lander-footer">
         <span>Schools & districts: contact sales for volume pricing.</span>
