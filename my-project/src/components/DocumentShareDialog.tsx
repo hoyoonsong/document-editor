@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   buildDocumentShareUrl,
   fetchDocumentSharing,
   inviteDocumentMember,
   removeDocumentMember,
+  searchProfilesForShare,
   updateDocumentLinkAccess,
   type DocumentMemberRow,
   type DocumentSharingState,
   type LinkAccess,
   type MemberRole,
+  type ProfileSearchResult,
 } from "../lib/documentShare";
 
 type DocumentShareDialogProps = {
@@ -36,8 +38,13 @@ const LINK_OPTIONS: { value: LinkAccess; label: string; hint: string }[] = [
   },
 ];
 
-function displayName(m: DocumentMemberRow): string {
+function displayName(m: DocumentMemberRow | ProfileSearchResult): string {
   return m.fullName?.trim() || m.email?.split("@")[0] || "User";
+}
+
+function profileLabel(p: ProfileSearchResult): string {
+  const name = displayName(p);
+  return p.email ? `${name} · ${p.email}` : name;
 }
 
 export function DocumentShareDialog({
@@ -54,6 +61,12 @@ export function DocumentShareDialog({
   const [inviting, setInviting] = useState(false);
   const [copyHint, setCopyHint] = useState<string | null>(null);
   const [savingLink, setSavingLink] = useState(false);
+  const [userSuggestions, setUserSuggestions] = useState<ProfileSearchResult[]>(
+    [],
+  );
+  const [searchingUsers, setSearchingUsers] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const inviteFieldRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -82,13 +95,73 @@ export function DocumentShareDialog({
     return () => document.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const handleInvite = async () => {
-    if (!inviteEmail.trim()) return;
+  useEffect(() => {
+    if (!open) {
+      setInviteEmail("");
+      setUserSuggestions([]);
+      setShowSuggestions(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const q = inviteEmail.trim();
+    if (q.length < 1) {
+      setUserSuggestions([]);
+      setSearchingUsers(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingUsers(true);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const results = await searchProfilesForShare(q);
+          if (cancelled) return;
+          const memberIds = new Set(
+            (state?.members ?? []).map((m) => m.userId),
+          );
+          setUserSuggestions(
+            results.filter((r) => !memberIds.has(r.id)),
+          );
+        } catch {
+          if (!cancelled) setUserSuggestions([]);
+        } finally {
+          if (!cancelled) setSearchingUsers(false);
+        }
+      })();
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [inviteEmail, state?.members]);
+
+  useEffect(() => {
+    if (!showSuggestions) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        inviteFieldRef.current &&
+        !inviteFieldRef.current.contains(e.target as Node)
+      ) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [showSuggestions]);
+
+  const handleInvite = async (email?: string) => {
+    const target = (email ?? inviteEmail).trim();
+    if (!target) return;
     setInviting(true);
     setError(null);
     try {
-      await inviteDocumentMember(documentId, inviteEmail, inviteRole);
+      await inviteDocumentMember(documentId, target, inviteRole);
       setInviteEmail("");
+      setUserSuggestions([]);
+      setShowSuggestions(false);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Invite failed");
@@ -136,6 +209,13 @@ export function DocumentShareDialog({
     }
   };
 
+  const pickSuggestion = (profile: ProfileSearchResult) => {
+    if (!profile.email) return;
+    setInviteEmail(profile.email);
+    setShowSuggestions(false);
+    void handleInvite(profile.email);
+  };
+
   if (!open) return null;
 
   return (
@@ -168,16 +248,58 @@ export function DocumentShareDialog({
           <>
             <label className="share-dialog__label">
               Add people
-              <input
-                type="email"
-                className="share-dialog__input"
-                placeholder="Add people by email"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleInvite();
-                }}
-              />
+              <div ref={inviteFieldRef} className="share-dialog__invite-field">
+                <input
+                  type="text"
+                  className="share-dialog__input"
+                  placeholder="Add people by email"
+                  value={inviteEmail}
+                  autoComplete="off"
+                  role="combobox"
+                  aria-expanded={showSuggestions && inviteEmail.trim().length > 0}
+                  aria-controls="share-user-suggestions"
+                  onChange={(e) => {
+                    setInviteEmail(e.target.value);
+                    setShowSuggestions(true);
+                  }}
+                  onFocus={() => setShowSuggestions(true)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleInvite();
+                  }}
+                />
+                {showSuggestions && inviteEmail.trim().length > 0 ? (
+                  <ul
+                    id="share-user-suggestions"
+                    className="share-dialog__suggestions"
+                    role="listbox"
+                  >
+                    {searchingUsers ? (
+                      <li className="share-dialog__suggestion share-dialog__suggestion--muted">
+                        Searching…
+                      </li>
+                    ) : userSuggestions.length === 0 ? (
+                      <li className="share-dialog__suggestion share-dialog__suggestion--muted">
+                        No users found
+                      </li>
+                    ) : (
+                      userSuggestions.map((profile) => (
+                        <li key={profile.id} role="option">
+                          <button
+                            type="button"
+                            className="share-dialog__suggestion"
+                            onClick={() => pickSuggestion(profile)}
+                          >
+                            <span className="share-dialog__avatar" aria-hidden>
+                              {displayName(profile).slice(0, 1).toUpperCase()}
+                            </span>
+                            <span>{profileLabel(profile)}</span>
+                          </button>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                ) : null}
+              </div>
             </label>
             <div className="share-dialog__invite-row">
               <select

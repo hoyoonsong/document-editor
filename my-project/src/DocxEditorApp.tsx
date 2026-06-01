@@ -7,6 +7,8 @@ import {
   createEmptyDocument,
   type Document,
   type Comment,
+  INTERNAL_CLIPBOARD_TYPE,
+  isEditorHtml,
 } from "@eigenpal/docx-js-editor";
 import "@eigenpal/docx-js-editor/styles.css";
 import {
@@ -18,9 +20,17 @@ import { buildOutline, type OutlineItem } from "./docxOutline";
 import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useAuth } from "./auth/AuthProvider";
+import { editorAuthorDisplayName } from "./lib/editorAuthor";
+import {
+  dedupeCommentsById,
+  mergeCommentsForSync,
+  mergeTabCommentsRecord,
+} from "./lib/commentUtils";
 import { supabase } from "./lib/supabaseClient";
 import { exportPaginatedDomToPdf } from "./lib/exportPaginatedDomToPdf";
 import { createEditTelemetryPlugin } from "./editTelemetryPlugin";
+import { recordClipboardPaste } from "./pasteCapture";
+import { installPasteSourceDebugGlobals, pasteSourceLog } from "./pasteSourceDebug";
 import type { EditOperationInsert } from "./editTelemetryPlugin";
 import { flushEditOperations } from "./editOperationsQueue";
 import {
@@ -33,14 +43,25 @@ import {
   documentFromSyncedBodyJson,
   hashSyncedBodyJson,
   canonicalJsonString,
+  extractCommentsFromBodyJson,
+  mergeCloudTabBodyJson,
 } from "./documentBodySync";
 import { DocumentShareDialog } from "./components/DocumentShareDialog";
 import {
   canEditDocument,
+  canSyncDocumentContent,
   resolveDocumentAccessRole,
   type DocumentAccessRole,
   type LinkAccess,
 } from "./lib/documentShare";
+
+type EditorMode = "editing" | "suggesting" | "viewing";
+
+function editorModeForAccess(role: DocumentAccessRole): EditorMode {
+  if (role === "viewer") return "viewing";
+  if (role === "commenter") return "suggesting";
+  return "editing";
+}
 import type { Json } from "./types/database";
 
 /** Realtime / REST often return `bigint` columns as string; normalize for revision compares. */
@@ -62,6 +83,11 @@ function asRevision(v: unknown): number | null {
  * `selective: false` a missing/destroyed PM view must not block cloud checkpoints
  * (mobile / narrow layouts often delay or remount the paginated view).
  */
+/** PM-backed document (includes tracked insertions/deletions); falls back to history. */
+function documentFromEditorRef(ref: DocxEditorRef): Document | null {
+  return ref.getEditorRef()?.getDocument() ?? ref.getDocument();
+}
+
 async function saveFullDocumentWhenReady(
   ref: DocxEditorRef,
   maxWaitMs = 18_000,
@@ -108,6 +134,8 @@ type CloudWorkspace = {
   tabs: DocTab[];
   activeId: string;
   tabBodies: Record<string, Json | null>;
+  /** Per-tab comment threads (source of truth for refresh / commenter sync). */
+  tabComments: Record<string, Json>;
 };
 
 type AppModalState = {
@@ -140,7 +168,70 @@ function parseCloudWorkspace(json: Json | null): CloudWorkspace | null {
     typeof o.activeId === "string" && tabs.some((t) => t.id === o.activeId)
       ? o.activeId
       : tabs[0].id;
-  return { v: 1, tabs, activeId, tabBodies: rawBodies };
+  const rawComments =
+    o.tabComments &&
+    typeof o.tabComments === "object" &&
+    !Array.isArray(o.tabComments)
+      ? (o.tabComments as Record<string, Json>)
+      : {};
+  return {
+    v: 1,
+    tabs,
+    activeId,
+    tabBodies: rawBodies,
+    tabComments: rawComments,
+  };
+}
+
+function commentsToJson(comments: Comment[]): Json {
+  return JSON.parse(JSON.stringify(comments)) as Json;
+}
+
+function parseTabCommentsRecord(
+  raw: Record<string, Json>,
+): Record<string, Comment[]> {
+  const out: Record<string, Comment[]> = {};
+  for (const [tabId, val] of Object.entries(raw)) {
+    if (Array.isArray(val)) out[tabId] = val as unknown as Comment[];
+  }
+  return out;
+}
+
+function buildTabCommentsPayload(
+  tabs: DocTab[],
+  activeId: string,
+  tabComments: Record<string, Comment[]>,
+  activeFallback: Comment[],
+): Record<string, Json> {
+  const out: Record<string, Json> = {};
+  for (const tab of tabs) {
+    const comments =
+      tabComments[tab.id] ?? (tab.id === activeId ? activeFallback : []);
+    out[tab.id] = commentsToJson(comments);
+  }
+  return out;
+}
+
+function resolveTabComments(
+  tabId: string,
+  bodyJson: Json | null,
+  doc: Document | null,
+  tabComments: Record<string, Comment[]>,
+): Comment[] {
+  const ws = tabComments[tabId] ?? [];
+  const fromBody = extractCommentsFromBodyJson(bodyJson) as Comment[];
+  const fromDoc = (doc?.package.document.comments ?? []) as Comment[];
+  return dedupeCommentsById([...ws, ...fromBody, ...fromDoc]);
+}
+
+function applyCommentsToSeedDocument(
+  doc: Document,
+  comments: Comment[],
+): Document {
+  if (comments.length === 0) return doc;
+  const seed = cloneDocumentForSeed(doc);
+  (seed.package.document as { comments?: Comment[] }).comments = comments;
+  return seed;
 }
 
 function bodyJsonWithComments(
@@ -161,6 +252,7 @@ function buildCloudWorkspacePayload(
   tabs: DocTab[],
   activeId: string,
   tabBodies: Record<string, Json | null>,
+  tabComments: Record<string, Json>,
   opts?: {
     persistedTabBodies?: Record<string, Json | null>;
     persistedTabHashes?: Record<string, string>;
@@ -199,6 +291,7 @@ function buildCloudWorkspacePayload(
     // Multi-tab documents need per-tab snapshots because `doc_body_json`
     // can only represent one active body at a time.
     tabBodies: mergedTabBodies,
+    tabComments,
   };
 }
 
@@ -209,7 +302,11 @@ export type DocxEditorAppProps = {
 
 export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+  const editorAuthor = useMemo(
+    () => editorAuthorDisplayName(profile, user),
+    [profile, user],
+  );
 
   const initialTabId = useMemo(() => newTabId(), []);
   /** Stable per mount for same-origin BroadcastChannel (cross-tab/window dedupe). */
@@ -255,8 +352,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const documentOwnerIdRef = useRef<string | null>(null);
 
   const canEdit = canEditDocument(accessRole);
-  const canShare =
-    accessRole === "owner" || accessRole === "editor";
+  const canSyncContent = canSyncDocumentContent(accessRole);
+  const editorMode = editorModeForAccess(accessRole);
+  const canShare = accessRole === "owner" || accessRole === "editor";
 
   const [cloudHydrated, setCloudHydrated] = useState(() => !cloudDocumentId);
   /** Bump so DocxEditor remounts after cloud buffer is known (avoids PM/save desync). */
@@ -265,6 +363,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const [cloudSeedDocument, setCloudSeedDocument] = useState<Document | null>(
     null,
   );
+  /** Controlled comments for cloud docs (persisted at body JSON root as `comments`). */
+  const [editorComments, setEditorComments] = useState<Comment[]>([]);
 
   /** Other sessions on this document (Realtime broadcast — coarse caret / presence). */
   const [livePresencePeers, setLivePresencePeers] = useState<
@@ -281,6 +381,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
   const tabBuffersRef = useRef<Record<string, ArrayBuffer>>({});
   const tabBodyJsonsRef = useRef<Record<string, Json | null>>({});
+  const tabCommentsRef = useRef<Record<string, Comment[]>>({});
   const currentCommentsRef = useRef<Comment[]>([]);
   /** Monotonic `documents.text_sync_revision` we have applied or authored. */
   const serverBodyRevRef = useRef(0);
@@ -297,7 +398,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   );
   const lastEditAtRef = useRef(0);
   const lastBodySyncCompletedAtRef = useRef(0);
-  const persistedWorkspaceTabBodiesRef = useRef<Record<string, Json | null>>({});
+  const persistedWorkspaceTabBodiesRef = useRef<Record<string, Json | null>>(
+    {},
+  );
   const persistedTabBodyHashesRef = useRef<Record<string, string>>({});
   /** Title last persisted to Supabase (skip no-op title PATCH on hydrate). */
   const persistedTitleRef = useRef<string | null>(null);
@@ -305,6 +408,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const loadedFromBodyJsonRef = useRef(false);
   /** Hash of last persisted `workspace_json` payload. */
   const lastPersistedWorkspaceHashRef = useRef<string | null>(null);
+  /** Hash of active tab comments last applied to the editor (remote dedupe). */
+  const lastAppliedTabCommentsHashRef = useRef<string | null>(null);
+  /** While applying remote comment payloads, ignore editor `onCommentsChange` echoes. */
+  const applyingRemoteCommentsRef = useRef(false);
 
   useEffect(() => {
     tabBuffersRef.current = tabBuffers;
@@ -401,9 +508,15 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     void flushEditOperations(supabase, batch);
   }, []);
 
-  const onTelemetryOps = useCallback((rows: EditOperationInsert[]) => {
-    pendingTelemetryRef.current.push(...rows);
-  }, []);
+  const onTelemetryOps = useCallback(
+    (rows: EditOperationInsert[]) => {
+      if (rows.length === 0) return;
+      // Flush paste events immediately so source_page_url is not lost while
+      // queued for the 45s autosave interval.
+      void flushEditOperations(supabase, rows);
+    },
+    [],
+  );
 
   const smartTypingPlugin = useMemo(() => createDocxSmartTypingPlugin(), []);
 
@@ -476,8 +589,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     }
     const comments = ref.getComments() ?? currentCommentsRef.current;
     currentCommentsRef.current = comments;
+    tabCommentsRef.current = {
+      ...tabCommentsRef.current,
+      [activeIdRef.current]: comments,
+    };
     const bodyJson = bodyJsonWithComments(
-      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+      (snapshotDocumentBodyJson(documentFromEditorRef(ref)) ??
         null) as Json | null,
       comments,
     );
@@ -537,10 +654,17 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         if (h) tabBodyHashes[id] = h;
       }
     }
+    const tabCommentsPayload = buildTabCommentsPayload(
+      tabsRef.current,
+      activeIdRef.current,
+      tabCommentsRef.current,
+      currentCommentsRef.current,
+    );
     const workspace = buildCloudWorkspacePayload(
       tabsRef.current,
       activeIdRef.current,
       tabBodyJsonsRef.current,
+      tabCommentsPayload,
       {
         persistedTabBodies: persistedWorkspaceTabBodiesRef.current,
         persistedTabHashes: persistedTabBodyHashesRef.current,
@@ -553,14 +677,35 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       setSaveStatus("saved");
       return;
     }
-    await supabase
-      .from("documents")
-      .update({ workspace_json: workspace as unknown as Json })
-      .eq("id", cloudDocumentId);
-    lastPersistedWorkspaceHashRef.current = workspaceHash;
-    if (tabsRef.current.length > 1) {
-      persistedWorkspaceTabBodiesRef.current = { ...workspace.tabBodies };
-      persistedTabBodyHashesRef.current = { ...tabBodyHashes };
+    const { error: workspaceErr } = await supabase.rpc(
+      "sync_document_workspace_json",
+      {
+        p_document_id: cloudDocumentId,
+        p_workspace: workspace as unknown as Json,
+      },
+    );
+    if (workspaceErr) {
+      console.warn("sync_document_workspace_json:", workspaceErr.message);
+    } else {
+      lastPersistedWorkspaceHashRef.current = workspaceHash;
+      if (tabsRef.current.length > 1) {
+        persistedWorkspaceTabBodiesRef.current = { ...workspace.tabBodies };
+        persistedTabBodyHashesRef.current = { ...tabBodyHashes };
+      }
+      try {
+        sameOriginDocChannelRef.current?.postMessage({
+          t: "workspace_sync",
+          tabComments: tabCommentsPayload,
+          src: editorSessionId,
+        });
+        broadcastChannelRef.current?.send({
+          type: "broadcast",
+          event: "workspace_sync",
+          payload: { tabComments: tabCommentsPayload, src: editorSessionId },
+        });
+      } catch {
+        /* ignore */
+      }
     }
     await clearCloudDraft(user.id, cloudDocumentId).catch(() => {});
     setSaveStatus("saved");
@@ -578,9 +723,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudDocumentId,
     user,
     canEdit,
+    editorSessionId,
     documentStoragePath,
     flushTelemetryPending,
-    editorSessionId,
   ]);
 
   const scheduleCloudCheckpoint = useCallback(() => {
@@ -613,7 +758,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       editorRef.current?.getComments() ?? currentCommentsRef.current;
     currentCommentsRef.current = comments;
     const body = (snapshotDocumentBodyJson(
-      editorRef.current?.getDocument() ?? null,
+      editorRef.current ? documentFromEditorRef(editorRef.current) : null,
     ) ?? null) as Json | null;
     return bodyJsonWithComments(body, comments);
   }, []);
@@ -627,9 +772,21 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     return body;
   }, [cloudMode, snapshotActiveTabBodyJson]);
 
+  const rememberActiveTabComments = useCallback(() => {
+    const comments =
+      editorRef.current?.getComments() ?? currentCommentsRef.current;
+    currentCommentsRef.current = comments;
+    tabCommentsRef.current = {
+      ...tabCommentsRef.current,
+      [activeIdRef.current]: comments,
+    };
+    return comments;
+  }, []);
+
   const persistCloudWorkspace = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id || !canEdit) return;
+    if (!cloudDocumentId || !user?.id || !canSyncContent) return;
     const activeId = activeIdRef.current;
+    rememberActiveTabComments();
     const tabBodyHashes: Record<string, string> = {};
     for (const [id, tabBody] of Object.entries(tabBodyJsonsRef.current)) {
       if (tabBody) {
@@ -638,10 +795,17 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       }
     }
 
+    const tabCommentsPayload = buildTabCommentsPayload(
+      tabsRef.current,
+      activeId,
+      tabCommentsRef.current,
+      currentCommentsRef.current,
+    );
     const workspace = buildCloudWorkspacePayload(
       tabsRef.current,
       activeId,
       tabBodyJsonsRef.current,
+      tabCommentsPayload,
       {
         persistedTabBodies: persistedWorkspaceTabBodiesRef.current,
         persistedTabHashes: persistedTabBodyHashesRef.current,
@@ -651,12 +815,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const workspaceHash = canonicalJsonString(workspace);
     if (workspaceHash === lastPersistedWorkspaceHashRef.current) return;
 
-    const { error } = await supabase
-      .from("documents")
-      .update({ workspace_json: workspace as unknown as Json })
-      .eq("id", cloudDocumentId);
+    const { error } = await supabase.rpc("sync_document_workspace_json", {
+      p_document_id: cloudDocumentId,
+      p_workspace: workspace as unknown as Json,
+    });
     if (error) {
-      console.warn("workspace_json:", error.message);
+      console.warn("sync_document_workspace_json:", error.message);
       return;
     }
     lastPersistedWorkspaceHashRef.current = workspaceHash;
@@ -664,27 +828,54 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       persistedWorkspaceTabBodiesRef.current = { ...workspace.tabBodies };
       persistedTabBodyHashesRef.current = { ...tabBodyHashes };
     }
-  }, [cloudDocumentId, user, canEdit]);
+    try {
+      sameOriginDocChannelRef.current?.postMessage({
+        t: "workspace_sync",
+        tabComments: tabCommentsPayload,
+        src: editorSessionId,
+      });
+      broadcastChannelRef.current?.send({
+        type: "broadcast",
+        event: "workspace_sync",
+        payload: { tabComments: tabCommentsPayload, src: editorSessionId },
+      });
+    } catch {
+      /* ignore */
+    }
+  }, [
+    cloudDocumentId,
+    user,
+    canSyncContent,
+    rememberActiveTabComments,
+    editorSessionId,
+  ]);
+
+  const flushWorkspaceSyncNow = useCallback(() => {
+    if (cloudWorkspaceSaveTimerRef.current) {
+      clearTimeout(cloudWorkspaceSaveTimerRef.current);
+      cloudWorkspaceSaveTimerRef.current = null;
+    }
+    void persistCloudWorkspace();
+  }, [persistCloudWorkspace]);
 
   const scheduleCloudWorkspaceSave = useCallback(() => {
-    if (!cloudDocumentId || !user?.id) return;
+    if (!cloudDocumentId || !user?.id || !canSyncContent) return;
     if (cloudWorkspaceSaveTimerRef.current)
       clearTimeout(cloudWorkspaceSaveTimerRef.current);
     cloudWorkspaceSaveTimerRef.current = setTimeout(() => {
       cloudWorkspaceSaveTimerRef.current = null;
       void persistCloudWorkspace();
-    }, 500);
-  }, [cloudDocumentId, user?.id, persistCloudWorkspace]);
+    }, 400);
+  }, [cloudDocumentId, user?.id, canSyncContent, persistCloudWorkspace]);
 
   const runDocumentBodySync = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id || !canEdit) return;
+    if (!cloudDocumentId || !user?.id || !canSyncContent) return;
     const ref = editorRef.current;
     if (!ref) return;
-    /** Do not require a ProseMirror view — `getDocument()` is enough (matches checkpoint / AI report DB writes). */
     const comments = ref.getComments() ?? currentCommentsRef.current;
     currentCommentsRef.current = comments;
     const body = bodyJsonWithComments(
-      (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+      (snapshotDocumentBodyJson(documentFromEditorRef(ref)) ??
         null) as Json | null,
       comments,
     );
@@ -728,7 +919,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       setSaveStatus("saved");
       if (import.meta.env.DEV) {
         const bytes = new TextEncoder().encode(JSON.stringify(body)).length;
-        console.debug("[sync] doc_body_json", { bytes, syncV: (body as Record<string, unknown>)._syncV });
+        console.debug("[sync] doc_body_json", {
+          bytes,
+          syncV: (body as Record<string, unknown>)._syncV,
+        });
       }
       if (r != null) {
         try {
@@ -745,7 +939,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     } finally {
       syncBodyInFlightRef.current = false;
     }
-  }, [cloudDocumentId, user?.id, canEdit, editorSessionId]);
+  }, [cloudDocumentId, user?.id, canSyncContent, editorSessionId]);
 
   const flushBodySyncNow = useCallback(() => {
     if (plaintextTimerRef.current) {
@@ -755,12 +949,41 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     void runDocumentBodySync();
   }, [runDocumentBodySync]);
 
+  const applyRemoteTabComments = useCallback(
+    (tabComments: Record<string, Comment[]>, opts?: { force?: boolean }) => {
+      const tid = activeIdRef.current;
+      const mergedRecord = mergeTabCommentsRecord(
+        tabCommentsRef.current,
+        tabComments,
+      );
+      const comments = dedupeCommentsById(mergedRecord[tid] ?? []);
+      const hash = canonicalJsonString(comments);
+      const stateHash = canonicalJsonString(currentCommentsRef.current);
+      if (
+        !opts?.force &&
+        hash === lastAppliedTabCommentsHashRef.current &&
+        hash === stateHash
+      ) {
+        return;
+      }
+      applyingRemoteCommentsRef.current = true;
+      lastAppliedTabCommentsHashRef.current = hash;
+      tabCommentsRef.current = mergedRecord;
+      currentCommentsRef.current = comments;
+      setEditorComments(comments);
+      queueMicrotask(() => {
+        applyingRemoteCommentsRef.current = false;
+      });
+    },
+    [],
+  );
+
   const loadSyncedBodyDocument = useCallback(
     (
       doc: Document,
       textRevision: number,
       storageRevision?: number | null,
-      opts?: { remount?: boolean },
+      opts?: { remount?: boolean; bodyJson?: Json | null },
     ) => {
       const tid = activeIdRef.current;
       if (tabBuffersRef.current[tid] !== undefined) {
@@ -773,20 +996,37 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
       ignoreEditorChangeRef.current = true;
       bodyDirtyRef.current = false;
-      const seedDoc = cloneDocumentForSeed(doc);
-      currentCommentsRef.current = (doc.package.document.comments ??
-        []) as Comment[];
+      const incoming = resolveTabComments(
+        tid,
+        opts?.bodyJson ?? null,
+        doc,
+        tabCommentsRef.current,
+      );
+      const prior = dedupeCommentsById(
+        tabCommentsRef.current[tid] ?? currentCommentsRef.current,
+      );
+      const comments = mergeCommentsForSync(prior, incoming);
+      applyingRemoteCommentsRef.current = true;
+      currentCommentsRef.current = comments;
+      tabCommentsRef.current = { ...tabCommentsRef.current, [tid]: comments };
+      lastAppliedTabCommentsHashRef.current = canonicalJsonString(comments);
+      setEditorComments(comments);
 
+      const seedDoc = applyCommentsToSeedDocument(doc, comments);
       setCloudSeedDocument(seedDoc);
-      if (opts?.remount) {
+      const shouldRemount = opts?.remount === true;
+      if (shouldRemount) {
         setCloudEditorMountKey((k) => k + 1);
       } else {
-        editorRef.current?.loadDocument(cloneDocumentForSeed(doc));
+        editorRef.current?.loadDocument(cloneDocumentForSeed(seedDoc));
       }
+      queueMicrotask(() => {
+        applyingRemoteCommentsRef.current = false;
+      });
 
       const body = bodyJsonWithComments(
         (snapshotDocumentBodyJson(doc) ?? null) as Json | null,
-        (doc.package.document.comments ?? []) as Comment[],
+        comments,
       );
       if (body) {
         tabBodyJsonsRef.current = {
@@ -811,11 +1051,24 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   );
 
   const isActivelyEditing = useCallback(() => {
-    return (
-      bodyDirtyRef.current &&
-      Date.now() - lastEditAtRef.current < 2_000
-    );
+    return bodyDirtyRef.current && Date.now() - lastEditAtRef.current < 2_000;
   }, []);
+
+  const applyRemoteWorkspaceIfSteady = useCallback(async () => {
+    if (!cloudDocumentId || !user?.id || isActivelyEditing()) return;
+    const { data, error } = await supabase
+      .from("documents")
+      .select("workspace_json")
+      .eq("id", cloudDocumentId)
+      .maybeSingle();
+    if (error || !data) return;
+    const workspace = parseCloudWorkspace(
+      (data.workspace_json ?? null) as Json | null,
+    );
+    if (!workspace) return;
+    const parsed = parseTabCommentsRecord(workspace.tabComments);
+    applyRemoteTabComments(parsed);
+  }, [cloudDocumentId, user, isActivelyEditing, applyRemoteTabComments]);
 
   /**
    * Pull latest `doc_body_json` from Postgres (Realtime payloads often omit large JSON).
@@ -837,10 +1090,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         return;
       }
 
-      if (
-        hintRev != null &&
-        hintRev === pendingLocalTextRevRef.current
-      ) {
+      if (hintRev != null && hintRev === pendingLocalTextRevRef.current) {
         serverBodyRevRef.current = hintRev;
         pendingLocalTextRevRef.current = null;
         return;
@@ -859,7 +1109,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (needsFetch) {
         const { data, error } = await supabase
           .from("documents")
-          .select("doc_body_json, text_sync_revision, storage_revision")
+          .select(
+            "doc_body_json, text_sync_revision, storage_revision, workspace_json",
+          )
           .eq("id", cloudDocumentId)
           .maybeSingle();
         if (error || !data) {
@@ -871,9 +1123,22 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         tr = asRevision(data.text_sync_revision);
         sr = asRevision(data.storage_revision);
         json = (data.doc_body_json ?? null) as Json | null;
+        const workspace = parseCloudWorkspace(
+          (data.workspace_json ?? null) as Json | null,
+        );
+        if (workspace) {
+          tabCommentsRef.current = mergeTabCommentsRecord(
+            tabCommentsRef.current,
+            parseTabCommentsRecord(workspace.tabComments),
+          );
+        }
       }
 
-      if (tr == null || !Number.isFinite(tr) || tr <= serverBodyRevRef.current) {
+      if (
+        tr == null ||
+        !Number.isFinite(tr) ||
+        tr <= serverBodyRevRef.current
+      ) {
         return;
       }
 
@@ -899,12 +1164,30 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       }
 
       if (import.meta.env.DEV) {
-        console.debug("[collab] apply remote body", { tr, remount: opts?.remount });
+        console.debug("[collab] apply remote body", {
+          tr,
+          remount: opts?.remount,
+        });
       }
 
-      loadSyncedBodyDocument(doc, tr, sr, { remount: opts?.remount ?? true });
+      const tid = activeIdRef.current;
+      const bodyJson = mergeCloudTabBodyJson(
+        tabBodyJsonsRef.current[tid] ?? null,
+        json as Json | null,
+      );
+      loadSyncedBodyDocument(doc, tr, sr, {
+        remount: opts?.remount ?? true,
+        bodyJson,
+      });
+      applyRemoteTabComments(tabCommentsRef.current, { force: true });
     },
-    [cloudDocumentId, user, loadSyncedBodyDocument, isActivelyEditing],
+    [
+      cloudDocumentId,
+      user,
+      loadSyncedBodyDocument,
+      isActivelyEditing,
+      applyRemoteTabComments,
+    ],
   );
 
   const scheduleRemoteBodyApply = useCallback(
@@ -948,10 +1231,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
   /** Coalesced typing save: body sync + checkpoint; workspace only on tab ops / checkpoint. */
   const scheduleCloudPersist = useCallback(() => {
-    if (!canEdit) return;
-    schedulePlaintextSync();
-    scheduleCloudCheckpoint();
-  }, [canEdit, schedulePlaintextSync, scheduleCloudCheckpoint]);
+    if (canSyncContent) schedulePlaintextSync();
+    if (canEdit) scheduleCloudCheckpoint();
+  }, [canEdit, canSyncContent, schedulePlaintextSync, scheduleCloudCheckpoint]);
 
   useEffect(() => {
     didPostHydratePlaintextRef.current = false;
@@ -971,7 +1253,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         if (!ref) return;
         const comments = ref.getComments() ?? currentCommentsRef.current;
         const body = bodyJsonWithComments(
-          (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+          (snapshotDocumentBodyJson(documentFromEditorRef(ref)) ??
             null) as Json | null,
           comments,
         );
@@ -1044,16 +1326,25 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         src?: string;
         tr?: unknown;
         body?: Json;
+        tabComments?: Record<string, Json>;
       } | null;
       if (!data || data.src === editorSessionId) return;
       if (data.t === "body_sync") {
         scheduleRemoteBodyApply(asRevision(data.tr), data.body ?? null, {
-          remount: true,
+          remount: false,
         });
+        return;
+      }
+      if (data.t === "workspace_sync" && data.tabComments) {
+        const parsed = parseTabCommentsRecord(
+          data.tabComments as Record<string, Json>,
+        );
+        applyRemoteTabComments(parsed);
         return;
       }
       if (data.t === "checkpoint") {
         scheduleRemoteBodyApply(null, null, { remount: true });
+        void applyRemoteWorkspaceIfSteady();
       }
     };
     return () => {
@@ -1068,6 +1359,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudMode,
     editorSessionId,
     scheduleRemoteBodyApply,
+    applyRemoteTabComments,
+    applyRemoteWorkspaceIfSteady,
   ]);
 
   useEffect(() => {
@@ -1087,6 +1380,32 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const id = window.setInterval(() => flushTelemetryPending(), 45_000);
     return () => clearInterval(id);
   }, [cloudDocumentId, user?.id, flushTelemetryPending]);
+
+  /** Capture paste source URL before the docx editor handles the clipboard event. */
+  useEffect(() => {
+    if (!cloudDocumentId || !user?.id) return;
+    installPasteSourceDebugGlobals();
+
+    const onPaste = (e: ClipboardEvent) => {
+      const dt = e.clipboardData;
+      if (!dt) {
+        pasteSourceLog("capture:window skipped (no clipboardData)");
+        return;
+      }
+      if (dt.types.includes(INTERNAL_CLIPBOARD_TYPE)) {
+        pasteSourceLog("capture:window skipped (internal clipboard type)");
+        return;
+      }
+      const html = dt.getData("text/html") ?? "";
+      if (html && isEditorHtml(html)) {
+        pasteSourceLog("capture:window skipped (editor html)");
+        return;
+      }
+      recordClipboardPaste(e);
+    };
+    window.addEventListener("paste", onPaste, true);
+    return () => window.removeEventListener("paste", onPaste, true);
+  }, [cloudDocumentId, user?.id]);
 
   /* eslint-disable react-hooks/set-state-in-effect -- cloud gate must reset when document id / auth changes */
   useEffect(() => {
@@ -1161,6 +1480,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           tabsRef.current = workspace.tabs;
           activeIdRef.current = workspace.activeId;
           tabBodyJsonsRef.current = workspace.tabBodies;
+          tabCommentsRef.current = parseTabCommentsRecord(
+            workspace.tabComments,
+          );
           persistedWorkspaceTabBodiesRef.current = { ...workspace.tabBodies };
           setTabs(workspace.tabs);
           setActiveId(workspace.activeId);
@@ -1170,6 +1492,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             tabs: workspace.tabs,
             activeId: workspace.activeId,
             tabBodies: workspace.tabBodies,
+            tabComments: workspace.tabComments,
           });
           void (async () => {
             const hashes: Record<string, string> = {};
@@ -1191,10 +1514,21 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         }
 
         const tid = workspace?.activeId ?? activeIdRef.current;
-        const bodyJson =
-          workspace?.tabBodies?.[tid] ??
-          (row as { doc_body_json: Json | null }).doc_body_json;
+        const docBodyJson = (row as { doc_body_json: Json | null })
+          .doc_body_json;
+        const bodyJson = mergeCloudTabBodyJson(
+          workspace?.tabBodies?.[tid] ?? null,
+          docBodyJson,
+        );
         const jsonDoc = documentFromSyncedBodyJson(bodyJson);
+        const loadedComments = resolveTabComments(
+          tid,
+          bodyJson as Json | null,
+          jsonDoc,
+          tabCommentsRef.current,
+        );
+        lastAppliedTabCommentsHashRef.current =
+          canonicalJsonString(loadedComments);
 
         let storageBuf: ArrayBuffer | null = null;
         if (!jsonDoc) {
@@ -1210,8 +1544,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
         /** Prefer DB JSON (matches AI report); else Storage `.docx`; else IDB draft. */
         if (jsonDoc) {
-          currentCommentsRef.current = (jsonDoc.package.document.comments ??
-            []) as Comment[];
+          currentCommentsRef.current = loadedComments;
+          setEditorComments(loadedComments);
           tabBodyJsonsRef.current = {
             ...tabBodyJsonsRef.current,
             [tid]: bodyJson,
@@ -1226,7 +1560,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             delete next[tid];
             return next;
           });
-          setCloudSeedDocument(jsonDoc);
+          setCloudSeedDocument(
+            applyCommentsToSeedDocument(jsonDoc, loadedComments),
+          );
         } else {
           let chosen: ArrayBuffer | null = null;
           if (storageBuf) chosen = storageBuf;
@@ -1241,6 +1577,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           } else {
             setCloudSeedDocument(null);
           }
+          currentCommentsRef.current = loadedComments;
+          setEditorComments(loadedComments);
         }
       } finally {
         if (!cancelled) {
@@ -1291,8 +1629,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       flushTelemetryPending();
       if (cloudMode) {
         rememberActiveTabBodyJson();
+        rememberActiveTabComments();
         flushBodySyncNow();
-        void persistCloudWorkspace();
+        flushWorkspaceSyncNow();
         void persistLocalDraft();
         void runCloudCheckpoint();
       }
@@ -1301,8 +1640,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       flushTelemetryPending();
       if (cloudMode) {
         rememberActiveTabBodyJson();
+        rememberActiveTabComments();
         flushBodySyncNow();
-        void persistCloudWorkspace();
+        flushWorkspaceSyncNow();
         void persistLocalDraft();
         void runCloudCheckpoint();
       }
@@ -1317,9 +1657,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudMode,
     runCloudCheckpoint,
     persistLocalDraft,
-    persistCloudWorkspace,
     rememberActiveTabBodyJson,
+    rememberActiveTabComments,
     flushBodySyncNow,
+    flushWorkspaceSyncNow,
     flushTelemetryPending,
   ]);
 
@@ -1346,11 +1687,29 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           const tr = asRevision(row.text_sync_revision);
           const sr = asRevision(row.storage_revision);
           if (tr != null && tr > serverBodyRevRef.current) {
-            scheduleRemoteBodyApply(tr, null, { remount: true });
+            scheduleRemoteBodyApply(tr, null, { remount: false });
           } else if (sr != null && sr > storageRevisionRef.current) {
             storageRevisionRef.current = sr;
-            scheduleRemoteBodyApply(null, null, { remount: true });
+            scheduleRemoteBodyApply(null, null, { remount: false });
+          } else {
+            void applyRemoteWorkspaceIfSteady();
           }
+        },
+      )
+      .on(
+        "broadcast",
+        { event: "workspace_sync" },
+        ({
+          payload,
+        }: {
+          payload?: {
+            src?: string;
+            tabComments?: Record<string, Json>;
+          };
+        }) => {
+          if (payload?.src === editorSessionId) return;
+          if (!payload?.tabComments) return;
+          applyRemoteTabComments(parseTabCommentsRecord(payload.tabComments));
         },
       )
       .on(
@@ -1366,7 +1725,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           if (sr != null && sr > storageRevisionRef.current) {
             storageRevisionRef.current = sr;
           }
-          scheduleRemoteBodyApply(null, null, { remount: true });
+          scheduleRemoteBodyApply(null, null, { remount: false });
         },
       )
       .on(
@@ -1434,6 +1793,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudDocumentId,
     user?.id,
     scheduleRemoteBodyApply,
+    applyRemoteTabComments,
+    applyRemoteWorkspaceIfSteady,
     mergePresencePeer,
     editorSessionId,
   ]);
@@ -1572,11 +1933,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (cloudMode) bodyDirtyRef.current = true;
       scheduleOutlineRefresh(doc);
       if (cloudMode) {
-        const body = snapshotDocumentBodyJson(doc);
+        const body = snapshotActiveTabBodyJson();
         if (body) {
           tabBodyJsonsRef.current = {
             ...tabBodyJsonsRef.current,
-            [activeIdRef.current]: body as Json,
+            [activeIdRef.current]: body,
           };
           setTabBodyJsons(tabBodyJsonsRef.current);
         }
@@ -1589,14 +1950,47 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       scheduleOutlineRefresh,
       scheduleCloudCheckpoint,
       scheduleCloudPersist,
+      snapshotActiveTabBodyJson,
       cloudMode,
     ],
   );
 
   const handleCommentsChange = useCallback(
     (comments: Comment[]) => {
-      currentCommentsRef.current = comments;
-      const body = snapshotActiveTabBodyJson();
+      if (applyingRemoteCommentsRef.current) return;
+
+      const incoming = dedupeCommentsById(comments);
+      const current = currentCommentsRef.current;
+      // Stale editor echoes during remote body reload must not wipe collab threads.
+      if (incoming.length === 0 && current.length > 0) return;
+
+      const currentTopIds = new Set(
+        current.filter((c) => c.parentId == null).map((c) => c.id),
+      );
+      const incomingTopIds = new Set(
+        incoming.filter((c) => c.parentId == null).map((c) => c.id),
+      );
+      const removedTopLevel = [...currentTopIds].filter(
+        (id) => !incomingTopIds.has(id),
+      );
+      let deduped: Comment[];
+      if (removedTopLevel.length > 0 && incoming.length <= current.length) {
+        deduped = incoming;
+      } else if (incoming.length < current.length) {
+        deduped = mergeCommentsForSync(current, incoming);
+      } else {
+        deduped = incoming;
+      }
+      currentCommentsRef.current = deduped;
+      setEditorComments(deduped);
+      tabCommentsRef.current = {
+        ...tabCommentsRef.current,
+        [activeIdRef.current]: deduped,
+      };
+      const bodyBase = (snapshotDocumentBodyJson(
+        editorRef.current ? documentFromEditorRef(editorRef.current) : null,
+      ) ?? null) as Json | null;
+      const body = bodyJsonWithComments(bodyBase, deduped);
       if (body) {
         tabBodyJsonsRef.current = {
           ...tabBodyJsonsRef.current,
@@ -1607,8 +2001,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (!cloudMode) return;
       bodyDirtyRef.current = true;
       scheduleCloudPersist();
+      scheduleCloudWorkspaceSave();
     },
-    [cloudMode, snapshotActiveTabBodyJson, scheduleCloudPersist],
+    [cloudMode, scheduleCloudPersist, scheduleCloudWorkspaceSave],
   );
 
   const saveDocx = useCallback(async () => {
@@ -1700,7 +2095,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     setOutlineItems([]);
     if (cloudMode) {
       tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [id]: blankBody };
+      tabCommentsRef.current = { ...tabCommentsRef.current, [id]: [] };
       currentCommentsRef.current = [];
+      setEditorComments([]);
       setTabBodyJsons(tabBodyJsonsRef.current);
       setCloudSeedDocument(blankDoc);
       setCloudEditorMountKey((k) => k + 1);
@@ -1721,7 +2118,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (id === activeIdRef.current) return;
       if (cloudMode) {
         rememberActiveTabBodyJson();
+        rememberActiveTabComments();
         flushBodySyncNow();
+        flushWorkspaceSyncNow();
       } else await flushActiveTab();
       cancelOutlineRefresh();
       snapshotOutlineForLeavingTab(activeIdRef.current);
@@ -1730,18 +2129,28 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       setActiveId(id);
       setOutlineItems([...(outlineCacheRef.current[id] ?? [])]);
       if (cloudMode) {
-        const doc = documentFromSyncedBodyJson(
-          tabBodyJsonsRef.current[id] ?? null,
+        const bodyJson = tabBodyJsonsRef.current[id] ?? null;
+        const doc = documentFromSyncedBodyJson(bodyJson);
+        const comments = resolveTabComments(
+          id,
+          bodyJson,
+          doc,
+          tabCommentsRef.current,
         );
-        currentCommentsRef.current = (doc?.package.document.comments ??
-          []) as Comment[];
+        currentCommentsRef.current = comments;
+        lastAppliedTabCommentsHashRef.current = canonicalJsonString(comments);
+        setEditorComments(comments);
         setTabBuffers((prev) => {
           if (prev[id] === undefined) return prev;
           const next = { ...prev };
           delete next[id];
           return next;
         });
-        setCloudSeedDocument(doc ?? createEmptyDocument());
+        setCloudSeedDocument(
+          doc
+            ? applyCommentsToSeedDocument(doc, comments)
+            : createEmptyDocument(),
+        );
         setCloudEditorMountKey((k) => k + 1);
         scheduleCloudWorkspaceSave();
       }
@@ -1752,7 +2161,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       snapshotOutlineForLeavingTab,
       cloudMode,
       rememberActiveTabBodyJson,
+      rememberActiveTabComments,
       flushBodySyncNow,
+      flushWorkspaceSyncNow,
       scheduleCloudWorkspaceSave,
     ],
   );
@@ -1765,11 +2176,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (wasActive) {
         if (cloudMode) {
           rememberActiveTabBodyJson();
+          rememberActiveTabComments();
           flushBodySyncNow();
+          flushWorkspaceSyncNow();
         } else await flushActiveTab();
         snapshotOutlineForLeavingTab(id);
       }
       delete outlineCacheRef.current[id];
+      delete tabCommentsRef.current[id];
 
       const nextTabs = tabsRef.current.filter((t) => t.id !== id);
       const fallbackId = nextTabs[0]?.id;
@@ -1793,18 +2207,28 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         setOutlineItems([...(outlineCacheRef.current[fallbackId] ?? [])]);
         setOutlineActiveParaId(null);
         if (cloudMode) {
-          const doc = documentFromSyncedBodyJson(
-            tabBodyJsonsRef.current[fallbackId] ?? null,
+          const bodyJson = tabBodyJsonsRef.current[fallbackId] ?? null;
+          const doc = documentFromSyncedBodyJson(bodyJson);
+          const comments = resolveTabComments(
+            fallbackId,
+            bodyJson,
+            doc,
+            tabCommentsRef.current,
           );
-          currentCommentsRef.current = (doc?.package.document.comments ??
-            []) as Comment[];
+          currentCommentsRef.current = comments;
+          lastAppliedTabCommentsHashRef.current = canonicalJsonString(comments);
+          setEditorComments(comments);
           setTabBuffers((prev) => {
             if (prev[fallbackId] === undefined) return prev;
             const next = { ...prev };
             delete next[fallbackId];
             return next;
           });
-          setCloudSeedDocument(doc ?? createEmptyDocument());
+          setCloudSeedDocument(
+            doc
+              ? applyCommentsToSeedDocument(doc, comments)
+              : createEmptyDocument(),
+          );
           setCloudEditorMountKey((k) => k + 1);
         }
       }
@@ -1816,7 +2240,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       snapshotOutlineForLeavingTab,
       cloudMode,
       rememberActiveTabBodyJson,
+      rememberActiveTabComments,
       flushBodySyncNow,
+      flushWorkspaceSyncNow,
       scheduleCloudWorkspaceSave,
     ],
   );
@@ -1898,8 +2324,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             <kbd>⇧</kbd> + <kbd>F11</kbd> New tab
           </p>
           <p>
-            <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>C</kbd> Word count (selection
-            only when text is highlighted)
+            <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>C</kbd> Word count
+            (selection only when text is highlighted)
           </p>
           <p>
             <kbd>⌘/Ctrl</kbd> + <kbd>⇧</kbd> + <kbd>/</kbd> This help
@@ -2028,8 +2454,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                 Share
               </button>
             ) : null}
-            {cloudMode && !canEdit ? (
+            {cloudMode && accessRole === "viewer" ? (
               <span className="docx-access-badge">View only</span>
+            ) : null}
+            {cloudMode && accessRole === "commenter" ? (
+              <span className="docx-access-badge">Suggesting</span>
             ) : null}
             {cloudMode && livePresencePeers.length > 0 ? (
               <span
@@ -2080,7 +2509,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                   {...(hasBuffer
                     ? { documentBuffer: tabBuffers[activeId] }
                     : { document: cloudSeedDocument ?? emptySeed })}
-                  author="You"
+                  author={editorAuthor}
+                  canReviewTrackedChanges={canEdit}
                   renderLogo={() => (
                     <Link
                       to="/dashboard"
@@ -2092,10 +2522,15 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                     </Link>
                   )}
                   documentName={documentTitle}
-                  onDocumentNameChange={
-                    canEdit ? setDocumentTitle : undefined
+                  onDocumentNameChange={canEdit ? setDocumentTitle : undefined}
+                  mode={cloudMode ? editorMode : "editing"}
+                  onModeChange={
+                    accessRole === "commenter"
+                      ? () => {
+                          /* locked in suggesting mode */
+                        }
+                      : undefined
                   }
-                  readOnly={cloudMode && !canEdit}
                   onShortcutHelp={showShortcutHelp}
                   showOutline={false}
                   showOutlineButton={false}
@@ -2111,6 +2546,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                       broadcastCursorHint();
                     });
                   }}
+                  comments={cloudMode ? editorComments : undefined}
                   onCommentsChange={handleCommentsChange}
                   onSaveAsPdf={handleExportPdf}
                   onDocumentBufferLoaded={handleDocumentBufferLoaded}

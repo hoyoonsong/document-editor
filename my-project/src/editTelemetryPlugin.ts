@@ -6,6 +6,8 @@ import {
   INTERNAL_CLIPBOARD_TYPE,
   isEditorHtml,
 } from '@eigenpal/docx-js-editor'
+import { resolvePasteSourceForExternalPaste } from './resolvePasteSourceUrl'
+import { pasteSourceLog } from './pasteSourceLog'
 
 /** Only external (non–in-doc) pastes are stored in `document_flagged_events`. */
 export type EditOrigin = 'external_paste'
@@ -21,7 +23,6 @@ export type EditOperationInsert = {
 }
 
 type ClipboardFlags = {
-  /** Monotonic deadline (ms); while `Date.now() < externalPasteUntil`, next doc-changing tr is treated as external paste. */
   externalPasteUntil: number
 }
 
@@ -89,7 +90,6 @@ function isExternalPasteWindow(flags: ClipboardFlags): boolean {
 
 /**
  * Logs external paste only; caller batches into document_flagged_events.
- * Typed body JSON is synced separately to documents.doc_body_json.
  */
 export function createEditTelemetryPlugin(opts: {
   getDocumentId: () => string | null
@@ -99,8 +99,10 @@ export function createEditTelemetryPlugin(opts: {
   onOperations: (rows: EditOperationInsert[]) => void
 }) {
   const flags: ClipboardFlags = { externalPasteUntil: 0 }
+  let flushInFlight = false
+  let queuedTransaction: Transaction | null = null
 
-  const flushExternalPaste = (tr: Transaction) => {
+  const runFlushExternalPaste = async (tr: Transaction) => {
     if (!isExternalPasteWindow(flags)) return
 
     const docId = opts.getDocumentId()
@@ -108,9 +110,22 @@ export function createEditTelemetryPlugin(opts: {
     if (!docId || !uid) return
 
     const insertedText = extractInsertedText(tr)
+    if (!insertedText?.trim()) {
+      pasteSourceLog('telemetry:flush skipped (no inserted text)', {
+        stepCount: tr.steps.length,
+      })
+      return
+    }
 
+    const sourcePageUrl = await resolvePasteSourceForExternalPaste()
     const stepsJson =
       tr.steps.length > 0 ? tr.steps.map((s) => s.toJSON()) : null
+
+    pasteSourceLog('telemetry:flush', {
+      sourcePageUrl: sourcePageUrl ?? '(none)',
+      previewLen: insertedText.length,
+      previewStart: insertedText.slice(0, 80),
+    })
 
     opts.onOperations([
       {
@@ -123,12 +138,28 @@ export function createEditTelemetryPlugin(opts: {
         meta: {
           stepCount: tr.steps.length,
           docChanged: tr.docChanged,
-          // Despite the historical name, this is intentionally the full text.
-          // The report needs exact paste evidence to highlight the whole range.
-          insertedTextPreview: insertedText ?? undefined,
+          insertedTextPreview: insertedText,
+          ...(sourcePageUrl ? { sourcePageUrl } : {}),
         },
       },
     ])
+  }
+
+  const scheduleFlushExternalPaste = (tr: Transaction) => {
+    queuedTransaction = tr
+    if (flushInFlight) return
+    flushInFlight = true
+    void (async () => {
+      try {
+        while (queuedTransaction) {
+          const next = queuedTransaction
+          queuedTransaction = null
+          await runFlushExternalPaste(next)
+        }
+      } finally {
+        flushInFlight = false
+      }
+    })()
   }
 
   return new Plugin({
@@ -147,15 +178,28 @@ export function createEditTelemetryPlugin(opts: {
           const dt = e.clipboardData
           if (!dt) return false
 
-          if (dt.types.includes(INTERNAL_CLIPBOARD_TYPE)) return false
+          if (dt.types.includes(INTERNAL_CLIPBOARD_TYPE)) {
+            pasteSourceLog('telemetry:paste ignored (internal clipboard type)')
+            return false
+          }
 
           const plain = dt.getData('text/plain') ?? ''
-          if (isRecentInternalPaste(opts.getDocumentId(), plain)) return false
+          if (isRecentInternalPaste(opts.getDocumentId(), plain)) {
+            pasteSourceLog('telemetry:paste ignored (recent in-doc copy)')
+            return false
+          }
 
           const html = dt.getData('text/html') ?? ''
-          if (isEditorHtml(html)) return false
+          if (isEditorHtml(html)) {
+            pasteSourceLog('telemetry:paste ignored (editor html)')
+            return false
+          }
 
-          flags.externalPasteUntil = Date.now() + 1200
+          flags.externalPasteUntil = Date.now() + 5000
+          pasteSourceLog('telemetry:paste → external window open', {
+            types: [...dt.types],
+            htmlLen: html.length,
+          })
           return false
         },
       },
@@ -163,7 +207,7 @@ export function createEditTelemetryPlugin(opts: {
     appendTransaction(transactions) {
       for (const tr of transactions) {
         if (!tr.docChanged) continue
-        flushExternalPaste(tr)
+        scheduleFlushExternalPaste(tr)
       }
       return null
     },

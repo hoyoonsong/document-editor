@@ -2,6 +2,7 @@ import { Link, useParams } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { ReportDocumentBody } from "../components/ReportDocumentBody";
+import { ReportPasteSources } from "../components/ReportPasteSources";
 import { DocumentTabsSidebar, type DocTab } from "../components/DocumentTabsSidebar";
 import { buildOutline } from "../docxOutline";
 import { documentFromSyncedBodyJson } from "../documentBodySync";
@@ -12,6 +13,7 @@ type FlaggedRow = {
   kind: string;
   created_at: string;
   payload: unknown;
+  source_page_url: string | null;
 };
 
 type ReportWorkspace = {
@@ -93,7 +95,7 @@ export function DocumentReportPage() {
 
     const { data: events } = await supabase
       .from("document_flagged_events")
-      .select("id,kind,created_at,payload")
+      .select("id,kind,created_at,payload,source_page_url")
       .eq("document_id", documentId)
       .order("created_at", { ascending: false })
       .limit(500);
@@ -254,9 +256,11 @@ export function DocumentReportPage() {
           <div className="report-document-preview">
             <p className="report-legend">
               <span className="report-legend__paste">Highlighted red</span> marks
-              external pasted text. Unhighlighted text was typed or copied within
-              the document.
+              external pasted text — hover for the site name, click to open the
+              source page. Unhighlighted text was typed or copied within the
+              document.
             </p>
+            <ReportPasteSources events={recentFlagged} />
             <ReportDocumentBody
               docBodyJson={bodyJsonForPreview}
               recentFlagged={recentFlagged}

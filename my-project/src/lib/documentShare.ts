@@ -2,7 +2,17 @@ import { supabase } from "./supabaseClient";
 
 export type LinkAccess = "restricted" | "link_view" | "link_edit";
 export type MemberRole = "viewer" | "commenter" | "editor";
-export type DocumentAccessRole = "owner" | "editor" | "viewer";
+export type DocumentAccessRole =
+  | "owner"
+  | "editor"
+  | "commenter"
+  | "viewer";
+
+export type ProfileSearchResult = {
+  id: string;
+  email: string | null;
+  fullName: string | null;
+};
 
 export type DocumentMemberRow = {
   memberId: string | null;
@@ -80,6 +90,7 @@ export async function fetchDocumentSharing(
     full_name: string | null;
     created_at: string;
   }[]) {
+    if (row.user_id === doc.owner_id) continue;
     members.push({
       memberId: row.member_id,
       userId: row.user_id,
@@ -154,7 +165,8 @@ export async function resolveDocumentAccessRole(
     .maybeSingle();
 
   if (member?.role === "editor") return "editor";
-  if (member?.role === "viewer" || member?.role === "commenter") return "viewer";
+  if (member?.role === "commenter") return "commenter";
+  if (member?.role === "viewer") return "viewer";
 
   if (linkAccess === "link_edit") return "editor";
   if (linkAccess === "link_view") return "viewer";
@@ -164,4 +176,33 @@ export async function resolveDocumentAccessRole(
 
 export function canEditDocument(role: DocumentAccessRole): boolean {
   return role === "owner" || role === "editor";
+}
+
+/** Commenters sync suggestions via body JSON; viewers cannot write. */
+export function canSyncDocumentContent(role: DocumentAccessRole): boolean {
+  return role === "owner" || role === "editor" || role === "commenter";
+}
+
+export async function searchProfilesForShare(
+  query: string,
+  limit = 8,
+): Promise<ProfileSearchResult[]> {
+  const q = query.trim();
+  if (q.length < 1) return [];
+
+  const { data, error } = await supabase.rpc("search_profiles_for_share", {
+    p_query: q,
+    p_limit: limit,
+  });
+  if (error) throw new Error(error.message);
+
+  return ((data ?? []) as {
+    id: string;
+    email: string | null;
+    full_name: string | null;
+  }[]).map((row) => ({
+    id: row.id,
+    email: row.email,
+    fullName: row.full_name,
+  }));
 }

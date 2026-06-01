@@ -11,6 +11,8 @@ import { useTranslation } from '../../i18n';
 export interface TrackedChangeCardProps extends SidebarItemRenderProps {
   change: TrackedChangeEntry;
   replies: Comment[];
+  /** When false, hide accept/reject (e.g. commenter or author reviewing own suggestion). */
+  canReview?: boolean;
   onAccept?: (from: number, to: number) => void;
   onReject?: (from: number, to: number) => void;
   onReply?: (revisionId: number, text: string) => void;
@@ -22,12 +24,14 @@ export function TrackedChangeCard({
   isExpanded,
   onToggleExpand,
   measureRef,
+  canReview = true,
   onAccept,
   onReject,
   onReply,
 }: TrackedChangeCardProps) {
   const { t } = useTranslation();
   const authorName = change.author || t('trackedChanges.unknown');
+  const showReviewActions = canReview && isExpanded && (onAccept != null || onReject != null);
 
   return (
     <div
@@ -45,7 +49,7 @@ export function TrackedChangeCard({
             <div style={{ fontSize: 11, color: '#5f6368' }}>{formatDate(change.date)}</div>
           )}
         </div>
-        {isExpanded && (
+        {showReviewActions && (
           <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
             <button
               onClick={(e) => {

@@ -9,6 +9,8 @@ import {
   measureSyncPayload,
   canonicalJsonString,
   syncBodiesEqual,
+  extractCommentsFromBodyJson,
+  mergeCloudTabBodyJson,
 } from './documentBodySync'
 
 function makeFormattedDoc() {
@@ -157,5 +159,50 @@ describe('documentBodySync v3 compaction', () => {
     const a = snapshotDocumentBodyJson(doc)!
     const b = snapshotDocumentBodyJson(doc)!
     expect(syncBodiesEqual(a, b)).toBe(true)
+  })
+
+  it('round-trips headers/footers and top-level comments', () => {
+    const doc = createEmptyDocument()
+    const rId = 'rId_header1'
+    doc.package.headers = new Map([
+      [
+        rId,
+        {
+          type: 'header',
+          hdrFtrType: 'default',
+          content: [{ type: 'paragraph', content: [] }],
+        },
+      ],
+    ])
+    const sect = doc.package.document.finalSectionProperties!
+    doc.package.document.finalSectionProperties = {
+      ...sect,
+      headerReferences: [{ type: 'default', rId }],
+    }
+    const snap = snapshotDocumentBodyJson(doc)!
+    const extras = snap!._packageExtras as { headers?: unknown[] }
+    expect(Array.isArray(extras?.headers)).toBe(true)
+
+    const withComments = {
+      ...snap,
+      comments: [{ id: 1, text: 'Note', author: 'You', date: '2020-01-01T00:00:00Z' }],
+    }
+    const loaded = documentFromSyncedBodyJson(withComments as never)!
+    expect(loaded.package.headers?.get(rId)).toBeTruthy()
+    const docComments = (loaded.package.document as { comments?: unknown[] }).comments
+    expect(docComments).toHaveLength(1)
+    expect(extractCommentsFromBodyJson(withComments as never)).toHaveLength(1)
+  })
+
+  it('mergeCloudTabBodyJson fills comments from document body when tab body lacks them', () => {
+    const docBody = {
+      content: [{ type: 'paragraph', content: [] }],
+      comments: [{ id: 2, text: 'from doc', author: 'You', date: '2020-01-01T00:00:00Z' }],
+    }
+    const tabBody = { content: [{ type: 'paragraph', content: [] }] }
+    const merged = mergeCloudTabBodyJson(tabBody as never, docBody as never) as {
+      comments?: unknown[]
+    }
+    expect(merged?.comments).toHaveLength(1)
   })
 })

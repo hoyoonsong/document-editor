@@ -48,6 +48,7 @@ import { SIDEBAR_DOCUMENT_SHIFT } from './sidebar/constants';
 import { UnifiedSidebar } from './UnifiedSidebar';
 import { AgentPanel } from './AgentPanel';
 import { CommentMarginMarkers } from './CommentMarginMarkers';
+import { commentIdFromSidebarItemId } from './sidebar/cardUtils';
 import { useCommentSidebarItems, type CommentCallbacks } from '../hooks/useCommentSidebarItems';
 import { useTrackedChanges } from '../hooks/useTrackedChanges';
 import type { EditorState as PMEditorState } from 'prosemirror-state';
@@ -386,6 +387,11 @@ export interface DocxEditorProps {
   comments?: Comment[];
   /** Fires whenever the comments array changes (controlled mode). */
   onCommentsChange?: (comments: Comment[]) => void;
+  /**
+   * When false, hide accept/reject on tracked-change cards (e.g. commenters).
+   * Authors still cannot approve their own suggestions; that is enforced separately.
+   */
+  canReviewTrackedChanges?: boolean;
   /**
    * Callback when rendered DOM context is ready (for plugin overlays).
    * Used by PluginHost to get access to the rendered page DOM for positioning.
@@ -1321,6 +1327,7 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     onCommentReply,
     comments: commentsProp,
     onCommentsChange,
+    canReviewTrackedChanges = true,
     externalPlugins,
     externalContent = false,
     onEditorViewReady,
@@ -1386,7 +1393,9 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   const [outlineHeadings, setHeadingInfos] = useState<HeadingInfo[]>([]);
 
   // Comments sidebar state
-  const [showCommentsSidebar, setShowCommentsSidebar] = useState(false);
+  const [showCommentsSidebar, setShowCommentsSidebar] = useState(
+    () => (commentsProp?.length ?? 0) > 0,
+  );
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
   // Comments live in internal state by default; if the consumer passes
   // `comments` as a prop, we treat the editor as controlled — `setComments`
@@ -1400,7 +1409,7 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   // (the source of truth, including remote ySync updates) rather than a debounced
   // copy in React state.
   const [pmState, setPmState] = useState<PMEditorState | null>(null);
-  const { entries: trackedChanges, commentToRevision } = useTrackedChanges(pmState);
+  const { entries: trackedChanges } = useTrackedChanges(pmState);
   const [anchorPositions, setAnchorPositions] =
     useState<Map<string, number>>(EMPTY_ANCHOR_POSITIONS);
   // No separate state needed — pluginRenderedDomContext comes from PluginHost
@@ -1462,6 +1471,7 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   // Debounce timer for orphaned-comment cleanup (still needed: orphan detection
   // requires a post-edit settle so the user doesn't see comments vanish mid-edit).
   const cleanOrphanedCommentsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commentUndoStackRef = useRef<Array<{ kind: "resolve"; id: number }>>([]);
   const commentsRef = useRef(comments);
   commentsRef.current = comments;
   const isAddingCommentRef = useRef(isAddingComment);
@@ -1506,28 +1516,11 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     [isControlledComments]
   );
 
-  // Thread comments under their overlapping tracked change (parentId = revisionId).
-  // The overlap map is computed in the same doc walk as `extractTrackedChanges`
-  // so we don't pay for a second descendants() pass per transaction.
-  useEffect(() => {
-    if (commentToRevision.size === 0) return;
-    setComments((prev) => {
-      let changed = false;
-      const updated = prev.map((c) => {
-        if (c.parentId != null) return c; // already threaded
-        const rid = commentToRevision.get(c.id);
-        if (rid != null) {
-          changed = true;
-          return { ...c, parentId: rid };
-        }
-        return c;
-      });
-      return changed ? updated : prev;
-    });
-  }, [commentToRevision, setComments]);
-
   // Remove comments whose marks no longer exist in the document
   const cleanOrphanedComments = useCallback(() => {
+    // Host-controlled comment lists (cloud workspace_json) must not be pruned here —
+    // a remote body remount can briefly lack marks and would drop other users' threads.
+    if (isControlledComments) return;
     if (isAddingCommentRef.current) return;
     const view = pagedEditorRef.current?.getView();
     if (!view) return;
@@ -1548,6 +1541,7 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     const currentComments = commentsRef.current;
     const orphanedIds = new Set<number>();
     for (const c of currentComments) {
+      if (c.parentId == null && c.done) continue;
       if (c.parentId == null && !liveIds.has(c.id)) {
         orphanedIds.add(c.id);
       }
@@ -1593,6 +1587,10 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   const commentsLoadedRef = useRef(false);
   useEffect(() => {
     if (commentsLoadedRef.current) return;
+    if (isControlledComments) {
+      commentsLoadedRef.current = true;
+      return;
+    }
     const doc = history.state;
     if (!doc) return;
     const bodyComments = doc.package?.document?.comments;
@@ -1616,7 +1614,30 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
       }
       if (maxId >= nextCommentId) nextCommentId = maxId + 1;
     }
-  }, [history.state]);
+  }, [history.state, isControlledComments, setComments]);
+
+  // Controlled hosts load threads from workspace_json — still bump the global id counter.
+  useEffect(() => {
+    if (!isControlledComments || !commentsProp?.length) return;
+    let maxId = commentsProp.reduce((max, c) => Math.max(max, c.id), 0);
+    const view = pagedEditorRef.current?.getView();
+    if (view) {
+      view.state.doc.descendants((node) => {
+        for (const mark of node.marks) {
+          if (mark.type.name === 'comment' && mark.attrs.commentId != null) {
+            maxId = Math.max(maxId, mark.attrs.commentId as number);
+          }
+          if (
+            (mark.type.name === 'insertion' || mark.type.name === 'deletion') &&
+            mark.attrs.revisionId != null
+          ) {
+            maxId = Math.max(maxId, mark.attrs.revisionId as number);
+          }
+        }
+      });
+    }
+    if (maxId >= nextCommentId) nextCommentId = maxId + 1;
+  }, [isControlledComments, commentsProp, history.state, pmState]);
 
   // Extension manager — built once, provides schema + plugins + commands
   const extensionManager = useMemo(() => {
@@ -1755,14 +1776,22 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     }
   }, [hfEditPosition]);
 
-  // Helper to undo in the active editor
+  // Helper to undo in the active editor (document first, then comment-only actions)
   const undoActiveEditor = useCallback(() => {
     if (hfEditPosition && hfEditorRef.current) {
       hfEditorRef.current.undo();
-    } else {
-      pagedEditorRef.current?.undo();
+      return;
     }
-  }, [hfEditPosition]);
+    const didDoc = pagedEditorRef.current?.undo() ?? false;
+    if (!didDoc) {
+      const last = commentUndoStackRef.current.pop();
+      if (last?.kind === "resolve") {
+        setComments((prev) =>
+          prev.map((c) => (c.id === last.id ? { ...c, done: undefined } : c)),
+        );
+      }
+    }
+  }, [hfEditPosition, setComments]);
 
   // Helper to redo in the active editor
   const redoActiveEditor = useCallback(() => {
@@ -1793,9 +1822,13 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   const resetForNewDocument = useCallback(() => {
     commentsLoadedRef.current = false;
     trackedChangesLoadedRef.current = false;
-    setComments([]);
+    // In controlled mode the host owns `comments` (e.g. cloud workspace_json).
+    // Clearing here would call onCommentsChange([]) and wipe persisted threads.
+    if (!isControlledComments) {
+      setComments([]);
+      setShowCommentsSidebar(false);
+    }
     setHeadingInfos([]);
-    setShowCommentsSidebar(false);
     setIsAddingComment(false);
     setCommentSelectionRange(null);
     setAddCommentYPosition(null);
@@ -1807,7 +1840,13 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
       clearTimeout(cleanOrphanedCommentsTimerRef.current);
       cleanOrphanedCommentsTimerRef.current = null;
     }
-  }, [findReplace.setMatches, setComments]);
+  }, [findReplace.setMatches, setComments, isControlledComments]);
+
+  useEffect(() => {
+    if (comments.length > 0 || trackedChanges.length > 0) {
+      setShowCommentsSidebar(true);
+    }
+  }, [comments.length, trackedChanges.length]);
 
   // Load a pre-parsed document (used by ref method and internally)
   const loadParsedDocument = useCallback(
@@ -4035,7 +4074,13 @@ body { background: white; }
       },
 
       resolveComment: (commentId) => {
-        setComments((prev) => prev.map((c) => (c.id === commentId ? { ...c, done: true } : c)));
+        const target = comments.find((c) => c.id === commentId);
+        if (target && !target.done) {
+          commentUndoStackRef.current.push({ kind: "resolve", id: commentId });
+        }
+        setComments((prev) =>
+          prev.map((c) => (c.id === commentId ? { ...c, done: true } : c)),
+        );
       },
 
       proposeChange: (options) => {
@@ -4548,7 +4593,7 @@ body { background: white; }
             : pkg.document,
         },
       };
-      pushDocument(newDoc);
+      handleDocumentChange(newDoc);
       setHfEditPosition(position);
     },
     [
@@ -4557,7 +4602,7 @@ body { background: white; }
       firstPageHeaderContent,
       firstPageFooterContent,
       history,
-      pushDocument,
+      handleDocumentChange,
     ]
   );
 
@@ -4607,12 +4652,12 @@ body { background: white; }
             [mapKey]: newMap,
           },
         };
-        pushDocument(newDoc);
+        handleDocumentChange(newDoc);
       }
 
       setHfEditPosition(null);
     },
-    [hfEditPosition, history, pushDocument]
+    [hfEditPosition, hfEditIsFirstPage, history, handleDocumentChange]
   );
 
   // Handle body click while in HF editing mode — save + close
@@ -4669,11 +4714,11 @@ body { background: white; }
             : pkg.document,
         },
       };
-      pushDocument(newDoc);
+      handleDocumentChange(newDoc);
     }
 
     setHfEditPosition(null);
-  }, [hfEditPosition, history, pushDocument]);
+  }, [hfEditPosition, hfEditIsFirstPage, history, handleDocumentChange]);
 
   // Get the DOM element for the header/footer area on the first page
   const getHfTargetElement = useCallback((pos: 'header' | 'footer'): HTMLElement | null => {
@@ -4712,17 +4757,26 @@ body { background: white; }
     },
     onCommentResolve: (id) => {
       const target = comments.find((c) => c.id === id);
+      if (target && !target.done) {
+        commentUndoStackRef.current.push({ kind: "resolve", id });
+      }
       setComments((prev) => prev.map((c) => (c.id === id ? { ...c, done: true } : c)));
       // Collapse the card to its checkmark marker immediately. Resolving
       // doesn't go through a PM transaction, so the cursor-based collapse
       // path wouldn't fire; do it explicitly. Cascades into the highlight
       // hide via resolvedIdsForRender.
-      if (expandedSidebarItem === `comment-${id}`) {
+      if (
+        expandedSidebarItem === `comment-${id}` ||
+        expandedSidebarItem?.startsWith(`comment-${id}-`)
+      ) {
         setExpandedSidebarItem(null);
       }
       if (target) onCommentResolve?.({ ...target, done: true });
     },
     onCommentUnresolve: (id) => {
+      commentUndoStackRef.current = commentUndoStackRef.current.filter(
+        (e) => !(e.kind === "resolve" && e.id === id),
+      );
       setComments((prev) => prev.map((c) => (c.id === id ? { ...c, done: undefined } : c)));
     },
     onCommentDelete: (id) => {
@@ -4809,17 +4863,21 @@ body { background: white; }
     comments,
     trackedChanges,
     callbacks: stableCallbacks,
-    showResolved: showCommentsSidebar,
     isAddingComment: showCommentsSidebar ? isAddingComment : false,
     addCommentYPosition,
+    canReviewTrackedChanges,
+    reviewAuthorName: author,
   });
+
+  const showCommentSidebarItems =
+    showCommentsSidebar || comments.length > 0 || trackedChanges.length > 0;
 
   const allSidebarItems = useMemo(() => {
     const items: ReactSidebarItem[] = [];
-    if (showCommentsSidebar) items.push(...commentSidebarItems);
+    if (showCommentSidebarItems) items.push(...commentSidebarItems);
     if (pluginSidebarItems) items.push(...pluginSidebarItems);
     return items;
-  }, [showCommentsSidebar, commentSidebarItems, pluginSidebarItems]);
+  }, [showCommentSidebarItems, commentSidebarItems, pluginSidebarItems]);
 
   // Build a map from insertion revisionIds to sidebar item IDs for replacement tracked changes.
   // This allows clicking the insertion part of a replacement to activate the same sidebar card.
@@ -4861,14 +4919,20 @@ body { background: white; }
   }, [comments]);
 
   // Exclude expanded resolved comment from hide-set so its text gets highlighted
+  const expandedCommentId = useMemo(
+    () => commentIdFromSidebarItemId(expandedSidebarItem),
+    [expandedSidebarItem]
+  );
+
   const resolvedIdsForRender = useMemo(() => {
-    if (!expandedSidebarItem?.startsWith('comment-')) return resolvedCommentIds;
-    const expandedId = parseInt(expandedSidebarItem.slice(8), 10);
-    if (isNaN(expandedId) || !resolvedCommentIds.has(expandedId)) return resolvedCommentIds;
+    if (expandedCommentId == null || !resolvedCommentIds.has(expandedCommentId)) {
+      return resolvedCommentIds;
+    }
+    const expandedId = expandedCommentId;
     const ids = new Set(resolvedCommentIds);
     ids.delete(expandedId);
     return ids;
-  }, [resolvedCommentIds, expandedSidebarItem]);
+  }, [resolvedCommentIds, expandedCommentId]);
 
   const editorContainerStyle: CSSProperties = {
     flex: 1,
@@ -5207,8 +5271,8 @@ body { background: white; }
                         </div>
                       )}
                       {/* Brighten highlight for the focused/expanded sidebar item */}
-                      {expandedSidebarItem && expandedSidebarItem.startsWith('comment-') && (
-                        <style>{`.paged-editor__pages [data-comment-id="${expandedSidebarItem.replace('comment-', '')}"] { background-color: rgba(255, 212, 0, 0.35) !important; border-bottom: 2px solid rgba(255, 212, 0, 0.7) !important; }`}</style>
+                      {expandedCommentId != null && (
+                        <style>{`.paged-editor__pages [data-comment-id="${expandedCommentId}"] { background-color: rgba(255, 212, 0, 0.35) !important; border-bottom: 2px solid rgba(255, 212, 0, 0.7) !important; }`}</style>
                       )}
                       {expandedSidebarItem?.startsWith('tc-') &&
                         (() => {

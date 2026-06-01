@@ -7,7 +7,12 @@
 
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import type { ReactSidebarItem, RenderedDomContext } from '../plugin-api/types';
-import { SIDEBAR_WIDTH, SIDEBAR_PAGE_GAP, SIDEBAR_DOCUMENT_SHIFT } from './sidebar/constants';
+import {
+  SIDEBAR_WIDTH,
+  SIDEBAR_PAGE_GAP,
+  SIDEBAR_DOCUMENT_SHIFT,
+  MIN_CARD_GAP,
+} from './sidebar/constants';
 import { resolveItemPositions } from './sidebar/resolveItemPositions';
 import { useTranslation } from '../i18n';
 
@@ -52,6 +57,7 @@ export function UnifiedSidebar({
   const measureRefsRef = useRef<Map<string, (el: HTMLDivElement | null) => void>>(new Map());
 
   const [positionVersion, setPositionVersion] = useState(0);
+  const [containerWidth, setContainerWidth] = useState(0);
 
   const resolved = useMemo(
     () =>
@@ -68,6 +74,24 @@ export function UnifiedSidebar({
   );
 
   const hasPositions = resolved.length > 0;
+
+  const contentMinHeight = useMemo(() => {
+    if (resolved.length === 0) return 0;
+    let maxBottom = 0;
+    for (const r of resolved) {
+      const h = cardHeightsRef.current.get(r.item.id) ?? r.item.estimatedHeight ?? 80;
+      maxBottom = Math.max(maxBottom, r.y + h);
+    }
+    return maxBottom + MIN_CARD_GAP;
+  }, [resolved, positionVersion]);
+
+  const pageWidthPx = pageWidth * zoom;
+  const compactSidebar =
+    containerWidth > 0 && containerWidth < pageWidthPx + SIDEBAR_WIDTH + SIDEBAR_PAGE_GAP + 48;
+
+  const sidebarLeft = compactSidebar
+    ? Math.max(8, containerWidth - SIDEBAR_WIDTH - 8)
+    : undefined;
 
   // Build position map for O(1) lookup by item ID
   const positionMap = useMemo(() => {
@@ -120,8 +144,10 @@ export function UnifiedSidebar({
     if (!container) return;
 
     const observer = new ResizeObserver(() => {
+      setContainerWidth(container.clientWidth);
       requestAnimationFrame(() => setPositionVersion((v) => v + 1));
     });
+    setContainerWidth(container.clientWidth);
     observer.observe(container);
     return () => observer.disconnect();
   }, [editorContainerRef]);
@@ -192,42 +218,38 @@ export function UnifiedSidebar({
       style={{
         position: 'absolute',
         top: 0,
-        left: `calc(50% - ${SIDEBAR_DOCUMENT_SHIFT}px + ${(pageWidth * zoom) / 2 + SIDEBAR_PAGE_GAP}px)`,
+        ...(sidebarLeft != null
+          ? { left: sidebarLeft }
+          : {
+              left: `calc(50% - ${SIDEBAR_DOCUMENT_SHIFT}px + ${pageWidthPx / 2 + SIDEBAR_PAGE_GAP}px)`,
+            }),
         width: SIDEBAR_WIDTH,
+        maxWidth: containerWidth > 0 ? Math.max(200, containerWidth - 16) : SIDEBAR_WIDTH,
         fontFamily: "'Google Sans', Roboto, Arial, sans-serif",
         zIndex: 40,
         backgroundColor: 'transparent',
         overflowY: 'visible',
         overflowX: 'visible',
-        opacity: hasPositions ? 1 : 0,
+        opacity: items.length > 0 ? 1 : 0,
         transition: 'opacity 0.15s ease',
       }}
       onMouseDown={(e) => e.stopPropagation()}
     >
-      <div style={{ position: 'relative' }}>
+      <div style={{ position: 'relative', minHeight: contentMinHeight || undefined }}>
         {items.map((item) => {
           const yPos = positionMap.get(item.id);
           const isExpanded = expandedItem === item.id;
           const isKnown = knownCardsRef.current.has(item.id);
           const isNewCard = !isKnown && yPos !== undefined;
-          const noPosition = hasPositions && !positionMap.has(item.id);
 
           const style: React.CSSProperties = hasPositions
             ? yPos !== undefined
               ? { position: 'absolute', top: yPos, left: 0, right: 0, opacity: 1 }
-              : {
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  opacity: 0,
-                  visibility: 'hidden',
-                }
+              : { position: 'absolute', top: 0, left: 0, right: 0, opacity: 1, marginBottom: 6 }
             : { marginBottom: 6 };
 
-          const transition = noPosition
-            ? 'none'
-            : isNewCard || item.isTemporary
+          const transition =
+            isNewCard || item.isTemporary
               ? 'opacity 0.2s ease'
               : initialPositionsDone
                 ? 'opacity 0.2s ease, top 0.15s ease'

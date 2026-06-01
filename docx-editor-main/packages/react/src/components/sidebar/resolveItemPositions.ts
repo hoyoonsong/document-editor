@@ -86,5 +86,17 @@ export function resolveItemPositions(
     lastBottom = y + height;
   }
 
+  // Comments in workspace_json without a PM mark (or before layout settles) still
+  // need a visible card — stack them below anchored items instead of hiding.
+  const placedIds = new Set(result.map((r) => r.item.id));
+  let fallbackY = lastBottom > 0 ? lastBottom + MIN_CARD_GAP : 0;
+  for (const item of items) {
+    if (placedIds.has(item.id)) continue;
+    const height = cardHeights.get(item.id) ?? item.estimatedHeight ?? 80;
+    result.push({ item, y: fallbackY });
+    lastKnown.set(item.id, fallbackY);
+    fallbackY += height + MIN_CARD_GAP;
+  }
+
   return result;
 }

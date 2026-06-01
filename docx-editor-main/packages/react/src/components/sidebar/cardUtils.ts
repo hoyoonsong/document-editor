@@ -26,6 +26,13 @@ export function formatDate(dateStr?: string): string {
   });
 }
 
+/** Parse numeric comment id from sidebar item ids like `comment-3-0`. */
+export function commentIdFromSidebarItemId(itemId: string | null | undefined): number | null {
+  if (!itemId?.startsWith('comment-')) return null;
+  const id = parseInt(itemId.slice('comment-'.length).split('-')[0] ?? '', 10);
+  return Number.isFinite(id) ? id : null;
+}
+
 export function getInitials(name: string): string {
   return name
     .split(/\s+/)

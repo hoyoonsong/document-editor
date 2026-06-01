@@ -6,7 +6,7 @@ import { buildPlaintextSegments } from '../reportPlaintextSegments'
 import {
   extractReportPageMetrics,
   extractReportParagraphs,
-  flaggedRangesFromSegments,
+  pasteRangesFromSegments,
   splitPieceByPasteRanges,
   type ReportParagraph,
   type ReportTextPiece,
@@ -16,14 +16,79 @@ type FlagLike = {
   kind: string
   created_at: string
   payload: unknown
+  source_page_url?: string | null
 }
 
-function renderStyledSpan(
-  text: string,
-  flagged: boolean,
-  piece: Omit<ReportTextPiece, 'text'>,
-  key: string,
-) {
+const URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi
+const URL_TRAILING_PUNCT_RE = /[)\].,;:!?]+$/
+
+function splitUrlAndTrailingPunct(raw: string): { url: string; trailing: string } {
+  const m = raw.match(URL_TRAILING_PUNCT_RE)
+  if (!m) return { url: raw, trailing: '' }
+  const trailing = m[0]
+  return { url: raw.slice(0, -trailing.length), trailing }
+}
+
+function isSafeHttpUrl(s: string): boolean {
+  try {
+    const u = new URL(s)
+    return u.protocol === 'http:' || u.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function linkifyText(text: string, keyPrefix: string): ReactNode[] {
+  const out: ReactNode[] = []
+  let last = 0
+  let i = 0
+  URL_RE.lastIndex = 0
+  for (let m = URL_RE.exec(text); m; m = URL_RE.exec(text)) {
+    const raw = m[0] ?? ''
+    const start = m.index
+    const end = start + raw.length
+    if (start > last) out.push(text.slice(last, start))
+
+    const { url, trailing } = splitUrlAndTrailingPunct(raw)
+    if (url && isSafeHttpUrl(url)) {
+      out.push(
+        <a
+          key={`${keyPrefix}-u${i++}`}
+          className="report-doc-link"
+          href={url}
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          {url}
+        </a>,
+      )
+    } else {
+      out.push(raw)
+    }
+    if (trailing) out.push(trailing)
+    last = end
+  }
+  if (last < text.length) out.push(text.slice(last))
+  return out
+}
+
+type TextRunProps = {
+  text: string
+  flagged: boolean
+  piece: Omit<ReportTextPiece, 'text'>
+  key: string
+  sourceUrl?: string
+  sourceLabel?: string
+}
+
+function renderTextRun({
+  text,
+  flagged,
+  piece,
+  key,
+  sourceUrl,
+  sourceLabel,
+}: TextRunProps) {
   const decorations = [
     piece.underline ? 'underline' : null,
     piece.strike ? 'line-through' : null,
@@ -31,35 +96,75 @@ function renderStyledSpan(
     .filter(Boolean)
     .join(' ')
 
-  return (
+  const runStyle: CSSProperties = {
+    fontWeight: piece.bold ? 700 : undefined,
+    fontStyle: piece.italic ? 'italic' : undefined,
+    textDecoration: decorations || undefined,
+    fontSize: piece.fontSizePt
+      ? `${piece.fontSizePt}pt`
+      : piece.vertAlign
+        ? '0.75em'
+        : undefined,
+    fontFamily: piece.fontFamily,
+    verticalAlign:
+      piece.vertAlign === 'superscript'
+        ? 'super'
+        : piece.vertAlign === 'subscript'
+          ? 'sub'
+          : undefined,
+    color: flagged ? undefined : piece.color,
+    backgroundColor: flagged ? undefined : piece.highlight,
+  }
+
+  const inner = (
     <span
-      key={key}
       className={
         flagged
           ? 'report-doc-run report-doc-run--paste'
           : 'report-doc-run report-doc-run--typed'
       }
-      style={{
-        fontWeight: piece.bold ? 700 : undefined,
-        fontStyle: piece.italic ? 'italic' : undefined,
-        textDecoration: decorations || undefined,
-        fontSize: piece.fontSizePt
-          ? `${piece.fontSizePt}pt`
-          : piece.vertAlign
-            ? '0.75em'
-            : undefined,
-        fontFamily: piece.fontFamily,
-        verticalAlign:
-          piece.vertAlign === 'superscript'
-            ? 'super'
-            : piece.vertAlign === 'subscript'
-              ? 'sub'
-              : undefined,
-        color: flagged ? undefined : piece.color,
-        backgroundColor: flagged ? undefined : piece.highlight,
-      }}
+      style={runStyle}
     >
-      {text}
+      {linkifyText(text, key)}
+    </span>
+  )
+
+  if (!flagged) {
+    return <span key={key}>{inner}</span>
+  }
+
+  const label = sourceLabel ?? (sourceUrl ? 'External site' : 'External paste')
+  const tooltip = sourceUrl ? `From ${label}` : label
+
+  if (sourceUrl) {
+    return (
+      <a
+        key={key}
+        className="report-doc-paste-source"
+        href={sourceUrl}
+        target="_blank"
+        rel="noreferrer noopener"
+        title={tooltip}
+        aria-label={tooltip}
+      >
+        {inner}
+        <span className="report-doc-paste-tooltip" role="tooltip">
+          {label}
+        </span>
+      </a>
+    )
+  }
+
+  return (
+    <span
+      key={key}
+      className="report-doc-paste-source report-doc-paste-source--no-link"
+      title={tooltip}
+    >
+      {inner}
+      <span className="report-doc-paste-tooltip" role="tooltip">
+        {label}
+      </span>
     </span>
   )
 }
@@ -67,7 +172,7 @@ function renderStyledSpan(
 function renderParagraph(
   para: ReportParagraph,
   spanCursor: { value: number },
-  pasteRanges: { start: number; end: number }[],
+  pasteRanges: ReturnType<typeof pasteRangesFromSegments>,
   keyPrefix: string,
 ): ReactNode {
   const level = para.listLevel ?? 0
@@ -98,12 +203,14 @@ function renderParagraph(
     spanCursor.value += piece.text.length
     for (const part of parts) {
       nodes.push(
-        renderStyledSpan(
-          part.text,
-          part.flagged,
+        renderTextRun({
+          text: part.text,
+          flagged: part.flagged,
           piece,
-          `${keyPrefix}-p${i++}`,
-        ),
+          key: `${keyPrefix}-p${i++}`,
+          sourceUrl: part.sourceUrl,
+          sourceLabel: part.sourceLabel,
+        }),
       )
     }
   }
@@ -152,14 +259,14 @@ export function ReportDocumentBody({ docBodyJson, recentFlagged }: Props) {
     if (!flat.trim() && paragraphs.length === 0) {
       return {
         paragraphs: [] as ReportParagraph[],
-        pasteRanges: [] as { start: number; end: number }[],
+        pasteRanges: [] as ReturnType<typeof pasteRangesFromSegments>,
         pageMetrics,
         emptyReason:
           'No body JSON yet — open the document so structure syncs from the editor.',
       }
     }
     const segments = buildPlaintextSegments(flat, recentFlagged)
-    const pasteRanges = flaggedRangesFromSegments(segments)
+    const pasteRanges = pasteRangesFromSegments(segments)
     return {
       paragraphs,
       pasteRanges,

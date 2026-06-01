@@ -5,7 +5,6 @@ import type { TrackedChangeEntry } from '../components/sidebar/cardUtils';
 import { CommentCard } from '../components/sidebar/CommentCard';
 import { TrackedChangeCard } from '../components/sidebar/TrackedChangeCard';
 import { AddCommentCard } from '../components/sidebar/AddCommentCard';
-import { ResolvedCommentMarker } from '../components/sidebar/ResolvedCommentMarker';
 
 export interface CommentCallbacks {
   onCommentReply?: (commentId: number, text: string) => void;
@@ -23,30 +22,37 @@ export interface UseCommentSidebarItemsProps {
   comments: Comment[];
   trackedChanges: TrackedChangeEntry[];
   callbacks: CommentCallbacks;
-  /** When sidebar is open, include resolved comments */
+  /** @deprecated Resolved comments are always listed in the sidebar. */
   showResolved?: boolean;
   isAddingComment?: boolean;
   addCommentYPosition?: number | null;
+  /** Editors/owners may accept or reject others' suggestions. */
+  canReviewTrackedChanges?: boolean;
+  /** Current user display name — used to block self-approval of suggestions. */
+  reviewAuthorName?: string;
 }
 
 export function useCommentSidebarItems({
   comments,
   trackedChanges,
   callbacks,
-  showResolved = false,
+  showResolved: _showResolved = false,
   isAddingComment = false,
   addCommentYPosition = null,
+  canReviewTrackedChanges = true,
+  reviewAuthorName,
 }: UseCommentSidebarItemsProps): ReactSidebarItem[] {
-  // Active comments always, resolved only when showResolved
-  const visibleComments = useMemo(
-    () =>
-      comments.filter((c) => {
-        if (c.parentId != null) return false;
-        if (c.done && !showResolved) return false;
-        return true;
-      }),
-    [comments, showResolved]
-  );
+  // Top-level unresolved threads only (resolved cards are hidden).
+  const visibleComments = useMemo(() => {
+    const seen = new Set<number>();
+    return comments.filter((c) => {
+      if (c.parentId != null) return false;
+      if (c.done) return false;
+      if (seen.has(c.id)) return false;
+      seen.add(c.id);
+      return true;
+    });
+  }, [comments]);
 
   // Pre-group replies by parentId
   const repliesByParent = useMemo(() => {
@@ -84,34 +90,37 @@ export function useCommentSidebarItems({
     }
 
     // Comment cards — resolved render as icon when collapsed, full card when expanded
-    for (const comment of visibleComments) {
+    visibleComments.forEach((comment, commentIdx) => {
       const replies = repliesByParent.get(comment.id) ?? [];
       items.push({
-        id: `comment-${comment.id}`,
+        id: `comment-${comment.id}-${commentIdx}`,
         anchorPos: 0,
         anchorKey: `comment-${comment.id}`,
         priority: 0,
-        estimatedHeight: comment.done ? 28 : 80,
-        render: (props) =>
-          comment.done && !props.isExpanded ? (
-            <ResolvedCommentMarker {...props} comment={comment} />
-          ) : (
-            <CommentCard
-              {...props}
-              comment={comment}
-              replies={replies}
-              onReply={callbacks.onCommentReply}
-              onResolve={callbacks.onCommentResolve}
-              onUnresolve={callbacks.onCommentUnresolve}
-              onDelete={callbacks.onCommentDelete}
-            />
-          ),
+        estimatedHeight: comment.done ? 72 : 80,
+        render: (props) => (
+          <CommentCard
+            {...props}
+            comment={comment}
+            replies={replies}
+            onReply={callbacks.onCommentReply}
+            onResolve={callbacks.onCommentResolve}
+            onUnresolve={callbacks.onCommentUnresolve}
+            onDelete={callbacks.onCommentDelete}
+          />
+        ),
       });
-    }
+    });
 
     // Tracked change cards
+    const normAuthor = (name?: string) => name?.trim().toLowerCase() ?? '';
+    const selfAuthor = normAuthor(reviewAuthorName);
+
     trackedChanges.forEach((change, idx) => {
       const replies = repliesByParent.get(change.revisionId) ?? [];
+      const isOwnChange =
+        selfAuthor.length > 0 && normAuthor(change.author) === selfAuthor;
+      const allowReview = canReviewTrackedChanges && !isOwnChange;
       items.push({
         id: `tc-${change.revisionId}-${idx}`,
         anchorPos: change.from,
@@ -123,8 +132,9 @@ export function useCommentSidebarItems({
             {...props}
             change={change}
             replies={replies}
-            onAccept={callbacks.onAcceptChange}
-            onReject={callbacks.onRejectChange}
+            canReview={allowReview}
+            onAccept={allowReview ? callbacks.onAcceptChange : undefined}
+            onReject={allowReview ? callbacks.onRejectChange : undefined}
             onReply={callbacks.onTrackedChangeReply}
           />
         ),
@@ -139,5 +149,7 @@ export function useCommentSidebarItems({
     callbacks,
     isAddingComment,
     addCommentYPosition,
+    canReviewTrackedChanges,
+    reviewAuthorName,
   ]);
 }

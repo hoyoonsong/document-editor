@@ -1,9 +1,27 @@
-export type PlainSegment = { text: string; flagged: boolean }
+import {
+  friendlySiteLabel,
+  sourceFromFlaggedEvent,
+  sourcePageUrlsFromPayload,
+  type FlaggedEventSourceRow,
+} from './pasteSource'
 
-type FlagLike = {
+export type PlainSegment = {
+  text: string
+  flagged: boolean
+  sourceUrl?: string
+  sourceLabel?: string
+}
+
+type PasteRange = {
+  start: number
+  end: number
+  sourceUrl?: string
+  sourceLabel?: string
+}
+
+type FlagLike = FlaggedEventSourceRow & {
   kind: string
   created_at: string
-  payload: unknown
 }
 
 type PasteSnippet = {
@@ -192,7 +210,7 @@ export function buildPlaintextSegments(
 ): PlainSegment[] {
   if (!plain) return []
 
-  const ranges: { start: number; end: number }[] = []
+  const ranges: PasteRange[] = []
   const normalizedPlain = normalizeWithMap(plain)
   const plainTokens = tokenizeNormalized(normalizedPlain.text)
   const asc = [...events].sort(
@@ -203,7 +221,14 @@ export function buildPlaintextSegments(
   let normalizedSearchFrom = 0
   for (const ev of asc) {
     if (!PASTE_KINDS.has(ev.kind)) continue
-    for (const snip of snippetsFromPayload(ev.payload)) {
+    const eventSources = sourcePageUrlsFromPayload(ev.payload)
+    const fallbackSource = sourceFromFlaggedEvent(ev) ?? undefined
+    const snippets = snippetsFromPayload(ev.payload)
+    for (let si = 0; si < snippets.length; si++) {
+      const snip = snippets[si]
+      const sourceUrl =
+        eventSources[si] ?? eventSources[0] ?? fallbackSource ?? undefined
+      const sourceLabel = sourceUrl ? friendlySiteLabel(sourceUrl) : undefined
       const found =
         findContiguousSnippetRange(normalizedPlain, snip, normalizedSearchFrom) ??
         findInterruptedSnippetRanges(
@@ -213,24 +238,38 @@ export function buildPlaintextSegments(
           normalizedSearchFrom,
         )
       if (!found) continue
-      ranges.push(...found.ranges)
+      for (const r of found.ranges) {
+        ranges.push({ ...r, sourceUrl, sourceLabel })
+      }
       normalizedSearchFrom = found.nextSearchFrom
     }
   }
 
   ranges.sort((a, b) => a.start - b.start)
-  const merged: { start: number; end: number }[] = []
+  const merged: PasteRange[] = []
   for (const r of ranges) {
     const last = merged[merged.length - 1]
-    if (!last || r.start > last.end + 1) merged.push({ ...r })
-    else last.end = Math.max(last.end, r.end)
+    if (!last || r.start > last.end + 1) {
+      merged.push({ ...r })
+      continue
+    }
+    last.end = Math.max(last.end, r.end)
+    if (!last.sourceUrl && r.sourceUrl) {
+      last.sourceUrl = r.sourceUrl
+      last.sourceLabel = r.sourceLabel
+    }
   }
 
   const out: PlainSegment[] = []
   let pos = 0
   for (const r of merged) {
     if (r.start > pos) out.push({ text: plain.slice(pos, r.start), flagged: false })
-    out.push({ text: plain.slice(r.start, r.end), flagged: true })
+    out.push({
+      text: plain.slice(r.start, r.end),
+      flagged: true,
+      sourceUrl: r.sourceUrl,
+      sourceLabel: r.sourceLabel,
+    })
     pos = r.end
   }
   if (pos < plain.length) out.push({ text: plain.slice(pos), flagged: false })

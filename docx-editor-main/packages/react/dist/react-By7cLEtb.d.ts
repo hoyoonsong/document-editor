@@ -4,10 +4,10 @@ import * as prosemirror_view from 'prosemirror-view';
 import { EditorView } from 'prosemirror-view';
 import * as prosemirror_state from 'prosemirror-state';
 import { EditorState, Transaction } from 'prosemirror-state';
-import { T as TextFormatting, K as ParagraphFormatting, D as Document, a3 as Theme, C as Comment, e as Table } from './agentApi-dsTk0WoM.mjs';
-import { F as FontOption, i as PrintOptions, T as Translations, l as TableContext, k as TableAction, n as TableSplitConfig, P as ParsedClipboardContent } from './TableToolbar-Bg2fPUWu.mjs';
-import { F as SidebarItem, g as EditorPluginCore, k as PluginPanelProps, R as RenderedDomContext, G as SidebarItemContext, f as EditorHandle, h as ErrorNotification, m as SavedDocumentData, d as AutoSaveStatus, e as ClipboardSelection } from './ClipboardManager-wfDBzY4X.mjs';
-import { g as DocxInput, D as DocumentAgent } from './DocumentAgent-pyQ4GjZN.mjs';
+import { T as TextFormatting, K as ParagraphFormatting, D as Document, a3 as Theme, C as Comment, e as Table } from './agentApi-dsTk0WoM.js';
+import { F as FontOption, i as PrintOptions, T as Translations, l as TableContext, k as TableAction, n as TableSplitConfig, P as ParsedClipboardContent } from './TableToolbar-CA9eYfMx.js';
+import { F as SidebarItem, g as EditorPluginCore, k as PluginPanelProps, R as RenderedDomContext, G as SidebarItemContext, f as EditorHandle, h as ErrorNotification, m as SavedDocumentData, d as AutoSaveStatus, e as ClipboardSelection } from './ClipboardManager-h6ijF-SK.js';
+import { g as DocxInput, D as DocumentAgent } from './DocumentAgent-IqU4OcFn.js';
 import * as react_jsx_runtime from 'react/jsx-runtime';
 
 /**
@@ -658,6 +658,11 @@ interface DocxEditorProps {
     comments?: Comment[];
     /** Fires whenever the comments array changes (controlled mode). */
     onCommentsChange?: (comments: Comment[]) => void;
+    /**
+     * When false, hide accept/reject on tracked-change cards (e.g. commenters).
+     * Authors still cannot approve their own suggestions; that is enforced separately.
+     */
+    canReviewTrackedChanges?: boolean;
     /**
      * Callback when rendered DOM context is ready (for plugin overlays).
      * Used by PluginHost to get access to the rendered page DOM for positioning.

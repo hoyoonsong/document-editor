@@ -36,35 +36,25 @@ export function ReplyInput({ onSubmit }: ReplyInputProps) {
   const [active, setActive] = useState(false);
   const [text, setText] = useState('');
   const { t } = useTranslation();
-
-  if (!active) {
-    return (
-      <div onClick={(e) => e.stopPropagation()} style={{ marginTop: 12 }}>
-        <input
-          readOnly
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            setActive(true);
-          }}
-          placeholder={t('comments.replyPlaceholder')}
-          style={INACTIVE_INPUT_STYLE}
-        />
-      </div>
-    );
-  }
-
   const trimmed = text.trim();
 
   return (
     <div onClick={(e) => e.stopPropagation()} style={{ marginTop: 12 }}>
       <input
-        ref={(el) => el?.focus({ preventScroll: true })}
+        ref={(el) => {
+          if (active) el?.focus({ preventScroll: true });
+        }}
         type="text"
+        readOnly={!active}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!active) setActive(true);
+        }}
         onKeyDown={(e) => {
+          if (!active) return;
           e.stopPropagation();
           if (e.key === 'Enter') {
             e.preventDefault();
@@ -78,32 +68,34 @@ export function ReplyInput({ onSubmit }: ReplyInputProps) {
           }
         }}
         placeholder={t('comments.replyPlaceholder')}
-        style={ACTIVE_INPUT_STYLE}
+        style={active ? ACTIVE_INPUT_STYLE : INACTIVE_INPUT_STYLE}
       />
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            setActive(false);
-            setText('');
-          }}
-          style={CANCEL_BUTTON_STYLE}
-        >
-          {t('common.cancel')}
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            if (trimmed) onSubmit(trimmed);
-            setText('');
-            setActive(false);
-          }}
-          disabled={!trimmed}
-          style={submitButtonStyle(!!trimmed)}
-        >
-          {t('common.reply')}
-        </button>
-      </div>
+      {active ? (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setActive(false);
+              setText('');
+            }}
+            style={CANCEL_BUTTON_STYLE}
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              if (trimmed) onSubmit(trimmed);
+              setText('');
+              setActive(false);
+            }}
+            disabled={!trimmed}
+            style={submitButtonStyle(!!trimmed)}
+          >
+            {t('common.reply')}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

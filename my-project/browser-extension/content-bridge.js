@@ -1,0 +1,177 @@
+const REQUEST = 'doc-editor-paste-source:request'
+const RESPONSE = 'doc-editor-paste-source:response'
+const DOM_REQUEST = 'doc-editor-paste-source:dom-request'
+/** Shared with the web app (pasteCapture.ts) — same-origin sessionStorage. */
+const SESSION_KEY = 'doc-editor-pending-paste-url'
+const MIN_COPY_AT_KEY = 'doc-editor-min-copy-at'
+const DEFAULT_MAX_AGE_MS = 600_000
+
+function isDocumentEditorPage() {
+  return /\/document\/[0-9a-f-]{8,}/i.test(location.pathname)
+}
+
+function markExtensionPresent() {
+  try {
+    document.documentElement.setAttribute('data-doc-editor-paste-source-ext', '1')
+  } catch {
+    /* ignore */
+  }
+}
+
+function editorExcludeHosts() {
+  const hosts = [location.hostname]
+  try {
+    const site = localStorage.getItem('doc-editor-paste-source:exclude-hosts')
+    if (site) {
+      const parsed = JSON.parse(site)
+      if (Array.isArray(parsed)) {
+        for (const h of parsed) {
+          if (typeof h === 'string' && h.trim()) hosts.push(h.trim())
+        }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return [...new Set(hosts)]
+}
+
+const LAST_URL_KEY = 'doc-editor-last-external-source-url'
+
+function stashUrlForPage(url, extra = {}) {
+  if (!url) return
+  const copiedAt =
+    typeof extra.copiedAt === 'number' && extra.copiedAt > 0 ? extra.copiedAt : Date.now()
+  const at = Date.now()
+  const payload = JSON.stringify({ url, at, copiedAt, ...extra })
+  try {
+    sessionStorage.setItem(SESSION_KEY, payload)
+    localStorage.setItem(LAST_URL_KEY, JSON.stringify({ url, at, copiedAt }))
+  } catch {
+    /* ignore */
+  }
+}
+
+function readMinCopiedAt() {
+  try {
+    const v = sessionStorage.getItem(MIN_COPY_AT_KEY)
+    const n = v ? Number(v) : 0
+    return Number.isFinite(n) ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+function queryLatestCopy(maxAgeMs, onResult) {
+  chrome.runtime.sendMessage(
+    {
+      type: 'GET_LATEST_COPY',
+      maxAgeMs,
+      minCopiedAt: readMinCopiedAt(),
+      excludeUrl: location.href,
+      excludeHosts: editorExcludeHosts(),
+    },
+    (resp) => {
+      if (chrome.runtime.lastError) {
+        onResult(null, chrome.runtime.lastError.message, 0)
+        return
+      }
+      onResult(resp, null, resp?.entryCount ?? 0)
+    },
+  )
+}
+
+function replyToPage(id, payload) {
+  const body = { type: RESPONSE, id, ...payload }
+  window.postMessage(body, location.origin)
+  document.dispatchEvent(new CustomEvent(RESPONSE, { detail: body }))
+}
+
+function handleQuery(detail) {
+  if (!detail || typeof detail.id !== 'string') return
+
+  const maxAgeMs =
+    typeof detail.maxAgeMs === 'number' && detail.maxAgeMs > 0
+      ? detail.maxAgeMs
+      : DEFAULT_MAX_AGE_MS
+  const minCopiedAt =
+    typeof detail.minCopiedAt === 'number' && detail.minCopiedAt > 0
+      ? detail.minCopiedAt
+      : readMinCopiedAt()
+
+  chrome.runtime.sendMessage(
+    {
+      type: 'GET_LATEST_COPY',
+      maxAgeMs,
+      minCopiedAt,
+      excludeUrl: location.href,
+      excludeHosts: editorExcludeHosts(),
+    },
+    (resp) => {
+      const error = chrome.runtime.lastError?.message
+      const entryCount = resp?.entryCount ?? 0
+      if (error) {
+        replyToPage(detail.id, {
+          url: null,
+          bridge: true,
+          error,
+          entryCount: 0,
+        })
+        return
+      }
+      const url = resp?.url ?? null
+      if (url) stashUrlForPage(url, { title: resp.title, hostname: resp.hostname })
+      replyToPage(detail.id, {
+        url,
+        title: resp?.title ?? null,
+        hostname: resp?.hostname ?? null,
+        copiedAt: resp?.copiedAt ?? null,
+        bridge: true,
+        error: null,
+        entryCount,
+      })
+    },
+  )
+}
+
+function onPageQuery(ev) {
+  if (!isDocumentEditorPage()) return
+  if (ev.origin && ev.origin !== location.origin) return
+
+  const data = ev.data
+  if (!data || data.type !== REQUEST || typeof data.id !== 'string') return
+  handleQuery(data)
+}
+
+function onDomQuery(ev) {
+  if (!isDocumentEditorPage()) return
+  const detail = ev.detail
+  if (!detail || detail.type !== REQUEST) return
+  handleQuery(detail)
+}
+
+function stashLatestFromBuffer(copies) {
+  if (!Array.isArray(copies) || copies.length === 0) return
+  const latest = copies[0]
+  if (!latest?.url || typeof latest.url !== 'string') return
+  if (latest.url === location.href) return
+  stashUrlForPage(latest.url, {
+    title: latest.title,
+    hostname: latest.hostname,
+    copiedAt: latest.copiedAt,
+  })
+}
+
+if (isDocumentEditorPage()) {
+  markExtensionPresent()
+  chrome.storage.local.get('pasteSourceCopies').then((data) => {
+    stashLatestFromBuffer(data.pasteSourceCopies)
+  })
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes.pasteSourceCopies) return
+    stashLatestFromBuffer(changes.pasteSourceCopies.newValue)
+  })
+}
+
+window.addEventListener('message', onPageQuery)
+document.addEventListener(DOM_REQUEST, onDomQuery)

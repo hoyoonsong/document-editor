@@ -92,6 +92,7 @@ export interface Database {
           user_id: string
           kind: string
           payload: Json | null
+          source_page_url: string | null
           created_at: string
         }
         Insert: {
@@ -100,6 +101,7 @@ export interface Database {
           user_id: string
           kind: string
           payload?: Json | null
+          source_page_url?: string | null
           created_at?: string
         }
         Update: Partial<

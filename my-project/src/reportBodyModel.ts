@@ -356,18 +356,44 @@ export function extractReportPageMetrics(docBody: Json | null): ReportPageMetric
   }
 }
 
-export function flaggedRangesFromSegments(
-  segments: { text: string; flagged: boolean }[],
-): { start: number; end: number }[] {
+export type ReportPasteRange = {
+  start: number
+  end: number
+  sourceUrl?: string
+  sourceLabel?: string
+}
+
+export function pasteRangesFromSegments(
+  segments: {
+    text: string
+    flagged: boolean
+    sourceUrl?: string
+    sourceLabel?: string
+  }[],
+): ReportPasteRange[] {
   let pos = 0
-  const out: { start: number; end: number }[] = []
+  const out: ReportPasteRange[] = []
   for (const s of segments) {
     const start = pos
     const end = pos + s.text.length
-    if (s.flagged) out.push({ start, end })
+    if (s.flagged) {
+      out.push({
+        start,
+        end,
+        sourceUrl: s.sourceUrl,
+        sourceLabel: s.sourceLabel,
+      })
+    }
     pos = end
   }
   return out
+}
+
+/** @deprecated Use pasteRangesFromSegments */
+export function flaggedRangesFromSegments(
+  segments: { text: string; flagged: boolean }[],
+): { start: number; end: number }[] {
+  return pasteRangesFromSegments(segments)
 }
 
 /**
@@ -376,8 +402,13 @@ export function flaggedRangesFromSegments(
 export function splitPieceByPasteRanges(
   globalStart: number,
   text: string,
-  pasteRanges: { start: number; end: number }[],
-): { text: string; flagged: boolean }[] {
+  pasteRanges: ReportPasteRange[],
+): {
+  text: string
+  flagged: boolean
+  sourceUrl?: string
+  sourceLabel?: string
+}[] {
   if (!text) return []
   const g0 = globalStart
   const g1 = globalStart + text.length
@@ -385,13 +416,20 @@ export function splitPieceByPasteRanges(
     .map((r) => ({
       s: Math.max(r.start, g0),
       e: Math.min(r.end, g1),
+      sourceUrl: r.sourceUrl,
+      sourceLabel: r.sourceLabel,
     }))
     .filter((r) => r.s < r.e)
     .sort((a, b) => a.s - b.s)
 
   if (hits.length === 0) return [{ text, flagged: false }]
 
-  const out: { text: string; flagged: boolean }[] = []
+  const out: {
+    text: string
+    flagged: boolean
+    sourceUrl?: string
+    sourceLabel?: string
+  }[] = []
   let pos = g0
   for (const h of hits) {
     if (pos < h.s) {
@@ -403,6 +441,8 @@ export function splitPieceByPasteRanges(
     out.push({
       text: text.slice(h.s - g0, h.e - g0),
       flagged: true,
+      sourceUrl: h.sourceUrl,
+      sourceLabel: h.sourceLabel,
     })
     pos = h.e
   }

@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Document Editor — Paste Source",
+  "version": "0.1.8",
+  "action": {
+    "default_title": "Paste Source — recent copies",
+    "default_popup": "popup.html"
+  },
+  "description": "Records where you copy text from so pastes in Document Editor can show source links on the AI report.",
+  "permissions": ["storage", "tabs", "scripting", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content-copy-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content-copy.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content-bridge.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}
