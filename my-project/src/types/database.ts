@@ -71,6 +71,8 @@ export interface Database {
           workspace_json: Json | null
           text_sync_revision: number
           deleted_at: string | null
+          revision_head: number
+          revision_checkpoint: number
         }
         Insert: {
           id?: string
@@ -235,6 +237,66 @@ export interface Database {
           created_at: string
         }
       }
+      document_revisions: {
+        Row: {
+          document_id: string
+          revision: number
+          kind: 'checkpoint' | 'delta'
+          parent_revision: number
+          patch_json: Json | null
+          body_hash: string | null
+          preview_text: string | null
+          storage_path: string | null
+          byte_size: number
+          display_name: string | null
+          is_named: boolean
+          checkpoint_body: Json | null
+          created_by: string
+          created_at: string
+        }
+        Insert: {
+          document_id: string
+          revision: number
+          kind: 'checkpoint' | 'delta'
+          parent_revision?: number
+          patch_json?: Json | null
+          body_hash?: string | null
+          preview_text?: string | null
+          storage_path?: string | null
+          byte_size?: number
+          display_name?: string | null
+          is_named?: boolean
+          checkpoint_body?: Json | null
+          created_by: string
+        }
+        Update: Partial<
+          Database['public']['Tables']['document_revisions']['Insert']
+        >
+      }
+      document_snapshots: {
+        Row: {
+          id: string
+          document_id: string
+          storage_revision: number
+          text_sync_revision: number | null
+          title: string | null
+          body_json: Json | null
+          created_by: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          document_id: string
+          storage_revision: number
+          text_sync_revision?: number | null
+          title?: string | null
+          body_json?: Json | null
+          created_by: string
+        }
+        Update: Partial<
+          Database['public']['Tables']['document_snapshots']['Insert']
+        >
+      }
     }
     Functions: {
       sync_document_body_json: {
@@ -310,6 +372,83 @@ export interface Database {
       purge_expired_deleted_documents: {
         Args: Record<string, never>
         Returns: number
+      }
+      record_document_snapshot: {
+        Args: {
+          p_document_id: string
+          p_storage_revision: number
+          p_text_sync_revision?: number | null
+          p_title?: string | null
+          p_body?: Json | null
+        }
+        Returns: string
+      }
+      append_document_revision_delta: {
+        Args: {
+          p_document_id: string
+          p_base_revision: number
+          p_patch: Json
+          p_body_hash: string
+          p_byte_size?: number
+        }
+        Returns: number
+      }
+      record_document_revision_checkpoint: {
+        Args: {
+          p_document_id: string
+          p_body_hash: string
+          p_preview_text?: string | null
+          p_storage_path?: string | null
+          p_byte_size?: number
+          p_max_checkpoints?: number
+          p_min_interval_seconds?: number
+          p_checkpoint_body?: Json | null
+        }
+        Returns: number
+      }
+      get_document_revision_checkpoint_body: {
+        Args: { p_document_id: string; p_revision: number }
+        Returns: Json
+      }
+      list_document_revision_checkpoints: {
+        Args: {
+          p_document_id: string
+          p_limit?: number
+          p_named_only?: boolean
+        }
+        Returns: {
+          revision: number
+          body_hash: string | null
+          preview_text: string | null
+          storage_path: string | null
+          byte_size: number
+          display_name: string | null
+          is_named: boolean
+          created_at: string
+        }[]
+      }
+      name_document_revision: {
+        Args: {
+          p_document_id: string
+          p_revision: number
+          p_display_name: string
+        }
+        Returns: void
+      }
+      list_document_revision_deltas: {
+        Args: {
+          p_document_id: string
+          p_after_revision: number
+          p_through_revision: number
+        }
+        Returns: {
+          revision: number
+          parent_revision: number
+          patch_json: Json | null
+          body_hash: string | null
+          byte_size: number
+          created_at: string
+        }[]
       }
     }
   }

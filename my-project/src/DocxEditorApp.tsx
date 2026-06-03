@@ -9,6 +9,7 @@ import {
   type Comment,
 } from "@eigenpal/docx-js-editor";
 import { DocumentTrashedBanner } from "./components/DocumentTrashedBanner";
+import { DocumentVersionHistory } from "./components/DocumentVersionHistory";
 import { GeneralPurposeAgentPanel } from "./components/GeneralPurposeAgentPanel";
 import "@eigenpal/docx-js-editor/styles.css";
 import {
@@ -23,6 +24,20 @@ import { useAuth } from "./auth/AuthProvider";
 import { useAiAgentAccess } from "./hooks/useAiAgentAccess";
 import { useAiReportAccess } from "./hooks/useAiReportAccess";
 import { restoreDocument } from "./lib/documents";
+import {
+  loadRevisionCheckpointBody,
+  recordDocumentRevisionCheckpoint,
+  revisionStoragePath,
+  uploadRevisionCheckpointBody,
+} from "./lib/documentRevisions";
+import {
+  historyCheckpointMinIntervalSec,
+  isSignificantHistoryChange,
+  measureHistoryBody,
+  shouldRecordHistoryCheckpoint,
+} from "./lib/historyCheckpointPolicy";
+import { buildVersionChangeSummary } from "./lib/versionHistoryDiff";
+import type { RevisionCheckpointRow } from "./lib/documentRevisions";
 import { supabase } from "./lib/supabaseClient";
 import { exportPaginatedDomToPdf } from "./lib/exportPaginatedDomToPdf";
 import { createEditTelemetryPlugin } from "./editTelemetryPlugin";
@@ -36,8 +51,46 @@ import {
 import {
   snapshotDocumentBodyJson,
   documentFromSyncedBodyJson,
+  bodyJsonHasEditorContent,
+  pickSubstantiveBodyJson,
+  hashSyncedBodyJson,
 } from "./documentBodySync";
+import { revisionBodyByteSize } from "./documentRevisionLog";
 import type { Json } from "./types/database";
+
+const AGENT_PANEL_PREF_KEY = "doc-editor:agent-panel-open";
+/** Version history tick (~1/min). Autosave uses its own 5s debounce — do not mix. */
+const HISTORY_VERSION_TICK_MS = 55_000;
+/** Debounced check for milestone versions (paste / large edit) without tying to autosave. */
+const HISTORY_SIGNIFICANT_CHECK_MS = 4_000;
+
+function readAgentPanelPreference(): boolean {
+  try {
+    const raw = localStorage.getItem(AGENT_PANEL_PREF_KEY);
+    if (raw === "0") return false;
+    if (raw === "1") return true;
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+function localEditorBodyJson(ref: DocxEditorRef | null): Json | null {
+  if (!ref) return null;
+  return snapshotDocumentBodyJson(ref.getDocument() ?? null) as Json | null;
+}
+
+/** Do not push empty bodies or overwrite local substantive content with empty server rows. */
+function shouldRejectRemoteBody(
+  remote: Json | null,
+  local: Json | null,
+  bodyDirty: boolean,
+): boolean {
+  if (bodyDirty) return true;
+  if (!bodyJsonHasEditorContent(remote) && bodyJsonHasEditorContent(local))
+    return true;
+  return false;
+}
 
 /** Realtime / REST often return `bigint` columns as string; normalize for revision compares. */
 function asRevision(v: unknown): number | null {
@@ -110,6 +163,7 @@ type AppModalState = {
   title: string;
   body: ReactNode;
   confirmLabel?: string;
+  wide?: boolean;
 } | null;
 
 function parseCloudWorkspace(json: Json | null): CloudWorkspace | null {
@@ -183,7 +237,17 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     useAiReportAccess();
   const { canUse: canUseAiAgent, loading: aiAgentAccessLoading } =
     useAiAgentAccess();
-  const [agentPanelOpen, setAgentPanelOpen] = useState(false);
+  const [agentPanelOpen, setAgentPanelOpenState] = useState(
+    readAgentPanelPreference,
+  );
+  const setAgentPanelOpen = useCallback((open: boolean) => {
+    setAgentPanelOpenState(open);
+    try {
+      localStorage.setItem(AGENT_PANEL_PREF_KEY, open ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const [trashedAt, setTrashedAt] = useState<string | null>(null);
   const [restoringTrash, setRestoringTrash] = useState(false);
   const trashedAtRef = useRef<string | null>(null);
@@ -191,7 +255,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
   useEffect(() => {
     if (!aiAgentAccessLoading && !canUseAiAgent) {
-      setAgentPanelOpen(false);
+      setAgentPanelOpenState(false);
     }
   }, [aiAgentAccessLoading, canUseAiAgent]);
 
@@ -279,6 +343,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   useEffect(() => {
     serverBodyRevRef.current = 0;
     bodyDirtyRef.current = false;
+    revisionHeadRef.current = 0;
+    revisionCheckpointRef.current = 0;
+    lastHistoryCheckpointMsRef.current = null;
+    lastHistoryBodyHashRef.current = null;
+    lastHistoryCheckpointBodyRef.current = null;
     queueMicrotask(() => setLivePresencePeers([]));
   }, [cloudDocumentId]);
 
@@ -389,8 +458,89 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   );
   const cursorBroadcastThrottleRef = useRef(0);
   const didPostHydratePlaintextRef = useRef(false);
+  const revisionHeadRef = useRef(0);
+  const revisionCheckpointRef = useRef(0);
+  const historySignificantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const lastHistoryCheckpointMsRef = useRef<number | null>(null);
+  const lastHistoryBodyHashRef = useRef<string | null>(null);
+  const lastHistoryCheckpointBodyRef = useRef<Json | null>(null);
 
-  const runCloudCheckpoint = useCallback(async () => {
+  const recordHistoryCheckpointIfDue = useCallback(
+    async (bodyJson: Json, opts?: { force?: boolean }) => {
+      if (!cloudDocumentId || !user?.id || !bodyJsonHasEditorContent(bodyJson))
+        return;
+      const hash = (await hashSyncedBodyJson(bodyJson)) ?? "";
+      const nextMetrics = measureHistoryBody(bodyJson);
+      const prevMetrics = measureHistoryBody(
+        lastHistoryCheckpointBodyRef.current,
+      );
+      const significant =
+        nextMetrics != null &&
+        isSignificantHistoryChange(prevMetrics, nextMetrics);
+
+      if (
+        !shouldRecordHistoryCheckpoint({
+          bodyHash: hash,
+          lastHash: lastHistoryBodyHashRef.current,
+          lastRecordedAtMs: lastHistoryCheckpointMsRef.current,
+          significant,
+          force: opts?.force,
+        })
+      ) {
+        return;
+      }
+
+      const prevBody = lastHistoryCheckpointBodyRef.current;
+      const summary = buildVersionChangeSummary(prevBody, bodyJson);
+      const nextRev = revisionCheckpointRef.current + 1;
+      const revPath = revisionStoragePath(
+        user.id,
+        cloudDocumentId,
+        nextRev,
+      );
+      const minSec = historyCheckpointMinIntervalSec({
+        significant,
+        force: opts?.force,
+      });
+
+      const checkpointBefore = revisionCheckpointRef.current;
+      const { revision, error: revLogErr } =
+        await recordDocumentRevisionCheckpoint({
+          documentId: cloudDocumentId,
+          bodyHash: hash,
+          previewText: summary.listHint,
+          storagePath: revPath,
+          byteSize: revisionBodyByteSize(
+            bodyJson as Record<string, unknown>,
+          ),
+          checkpointBody: bodyJson,
+          minIntervalSeconds: minSec,
+        });
+      if (revLogErr) {
+        console.warn("revision checkpoint:", revLogErr);
+        return;
+      }
+      if (revision == null || revision <= checkpointBefore) return;
+
+      const path = revisionStoragePath(user.id, cloudDocumentId, revision);
+      const up = await uploadRevisionCheckpointBody(path, bodyJson);
+      if (!up.ok) {
+        console.warn("revision checkpoint upload:", up.error);
+        return;
+      }
+      revisionHeadRef.current = revision;
+      revisionCheckpointRef.current = revision;
+      lastHistoryCheckpointMsRef.current = Date.now();
+      lastHistoryBodyHashRef.current = hash;
+      lastHistoryCheckpointBodyRef.current = bodyJson;
+    },
+    [cloudDocumentId, user?.id],
+  );
+
+  const runCloudCheckpoint = useCallback(
+    async (opts?: { recordHistory?: boolean | "force" }) => {
     if (!cloudDocumentId || !user?.id || trashedAtRef.current) return;
     const ref = editorRef.current;
     if (!ref) return;
@@ -434,6 +584,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         null) as Json | null,
       comments,
     );
+    if (!bodyJsonHasEditorContent(bodyJson)) {
+      const msg =
+        "Document is still loading or empty — checkpoint skipped to avoid wiping your work.";
+      console.warn("cloud checkpoint:", msg);
+      setCheckpointError(msg);
+      setSaveStatus("error");
+      return;
+    }
     if (bodyJson) {
       tabBodyJsonsRef.current = {
         ...tabBodyJsonsRef.current,
@@ -484,6 +642,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       .eq("owner_id", user.id);
     await clearCloudDraft(user.id, cloudDocumentId).catch(() => {});
     setSaveStatus("saved");
+    if (bodyJson && opts?.recordHistory) {
+      await recordHistoryCheckpointIfDue(bodyJson, {
+        force: opts.recordHistory === "force",
+      });
+    }
     try {
       sameOriginDocChannelRef.current?.postMessage({
         t: "checkpoint",
@@ -494,7 +657,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     } catch {
       /* ignore */
     }
-  }, [cloudDocumentId, user, flushTelemetryPending, editorSessionId]);
+  },
+    [cloudDocumentId, user, flushTelemetryPending, editorSessionId, recordHistoryCheckpointIfDue],
+  );
 
   const scheduleCloudCheckpoint = useCallback(() => {
     if (!cloudDocumentId || !user?.id) return;
@@ -504,6 +669,49 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       void runCloudCheckpoint();
     }, 5_000);
   }, [cloudDocumentId, user, runCloudCheckpoint]);
+
+  const scheduleHistoryCheckpointCheck = useCallback(() => {
+    if (!cloudDocumentId || !user?.id) return;
+    if (historySignificantTimerRef.current)
+      clearTimeout(historySignificantTimerRef.current);
+    historySignificantTimerRef.current = setTimeout(() => {
+      historySignificantTimerRef.current = null;
+      const ref = editorRef.current;
+      if (!ref || trashedAtRef.current) return;
+      const comments = ref.getComments() ?? currentCommentsRef.current;
+      const body = bodyJsonWithComments(
+        (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+          null) as Json | null,
+        comments,
+      );
+      if (body) void recordHistoryCheckpointIfDue(body);
+    }, HISTORY_SIGNIFICANT_CHECK_MS);
+  }, [cloudDocumentId, user?.id, recordHistoryCheckpointIfDue]);
+
+  /** User-facing version history only (~1/min). Not tied to 5s autosave. */
+  useEffect(() => {
+    if (!cloudMode || !cloudHydrated || !cloudDocumentId || !user?.id) return;
+    const tick = () => {
+      if (document.visibilityState !== "visible" || trashedAtRef.current) return;
+      const ref = editorRef.current;
+      if (!ref) return;
+      const comments = ref.getComments() ?? currentCommentsRef.current;
+      const body = bodyJsonWithComments(
+        (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+          null) as Json | null,
+        comments,
+      );
+      if (body) void recordHistoryCheckpointIfDue(body);
+    };
+    const id = window.setInterval(tick, HISTORY_VERSION_TICK_MS);
+    return () => clearInterval(id);
+  }, [
+    cloudMode,
+    cloudHydrated,
+    cloudDocumentId,
+    user?.id,
+    recordHistoryCheckpointIfDue,
+  ]);
 
   const persistLocalDraft = useCallback(async () => {
     if (!cloudDocumentId || !user?.id) return;
@@ -579,7 +787,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         null) as Json | null,
       comments,
     );
-    if (!body) return;
+    if (!body || !bodyJsonHasEditorContent(body)) return;
     tabBodyJsonsRef.current = {
       ...tabBodyJsonsRef.current,
       [activeIdRef.current]: body as Json,
@@ -689,6 +897,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (tr == null || !Number.isFinite(tr) || tr <= serverBodyRevRef.current)
         return;
 
+      const localBody = localEditorBodyJson(editorRef.current);
+      if (shouldRejectRemoteBody(json as Json, localBody, bodyDirtyRef.current))
+        return;
+
       const doc = documentFromSyncedBodyJson(json as Json);
       if (!doc) return;
       loadSyncedBodyDocument(doc, tr);
@@ -706,9 +918,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       const tr = asRevision(row.text_sync_revision);
       if (tr == null || tr <= serverBodyRevRef.current) return false;
 
-      const doc = documentFromSyncedBodyJson(
-        (row.doc_body_json ?? null) as Json,
-      );
+      const remote = (row.doc_body_json ?? null) as Json;
+      const localBody = localEditorBodyJson(editorRef.current);
+      if (shouldRejectRemoteBody(remote, localBody, bodyDirtyRef.current))
+        return false;
+
+      const doc = documentFromSyncedBodyJson(remote);
       if (!doc) return false;
       loadSyncedBodyDocument(doc, tr, sr);
       return true;
@@ -738,8 +953,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     if (didPostHydratePlaintextRef.current) return;
     didPostHydratePlaintextRef.current = true;
     const id = window.setTimeout(() => {
+      const body = localEditorBodyJson(editorRef.current);
+      if (!bodyJsonHasEditorContent(body)) return;
       void runDocumentBodySync();
-    }, 450);
+    }, 800);
     return () => clearTimeout(id);
   }, [
     cloudHydrated,
@@ -791,6 +1008,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const tr = asRevision(data.text_sync_revision);
     const bodyJson = (data.doc_body_json ?? null) as Json | null;
     if (sr != null && sr > storageRevisionRef.current) {
+      if (bodyDirtyRef.current) return;
+      const localBody = localEditorBodyJson(editorRef.current);
+      if (bodyJsonHasEditorContent(localBody)) {
+        storageRevisionRef.current = sr;
+        if (tr != null) serverBodyRevRef.current = tr;
+        return;
+      }
       storageRevisionRef.current = sr;
       await applyRemoteStorageBuffer();
       if (tr != null) serverBodyRevRef.current = tr;
@@ -880,6 +1104,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     return () => {
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
       if (plaintextTimerRef.current) clearTimeout(plaintextTimerRef.current);
+      if (historySignificantTimerRef.current)
+        clearTimeout(historySignificantTimerRef.current);
       if (cloudWorkspaceSaveTimerRef.current)
         clearTimeout(cloudWorkspaceSaveTimerRef.current);
       const pending = pendingTelemetryRef.current;
@@ -914,7 +1140,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         const { data: row, error } = await supabase
           .from("documents")
           .select(
-            "id,title,owner_id,updated_at,deleted_at,storage_revision,text_sync_revision,doc_body_json,workspace_json",
+            "id,title,owner_id,updated_at,deleted_at,storage_revision,text_sync_revision,doc_body_json,workspace_json,revision_head,revision_checkpoint",
           )
           .eq("id", cloudDocumentId)
           .maybeSingle();
@@ -937,6 +1163,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           ) ?? 0;
         bodyDirtyRef.current = false;
         setDocumentTitle(row.title);
+        revisionHeadRef.current =
+          asRevision((row as { revision_head?: unknown }).revision_head) ?? 0;
+        revisionCheckpointRef.current =
+          asRevision(
+            (row as { revision_checkpoint?: unknown }).revision_checkpoint,
+          ) ?? 0;
 
         const serverRev = asRevision(row.storage_revision) ?? 0;
 
@@ -970,9 +1202,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         }
 
         const tid = workspace?.activeId ?? activeIdRef.current;
-        const bodyJson =
-          workspace?.tabBodies?.[tid] ??
-          (row as { doc_body_json: Json | null }).doc_body_json;
+        const bodyJson = pickSubstantiveBodyJson(
+          workspace?.tabBodies?.[tid],
+          (row as { doc_body_json: Json | null }).doc_body_json,
+        );
         const jsonDoc = documentFromSyncedBodyJson(bodyJson);
 
         /** Prefer DB JSON (matches AI report); else Storage `.docx`; else IDB draft. */
@@ -991,6 +1224,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             return next;
           });
           setCloudSeedDocument(jsonDoc);
+          lastHistoryCheckpointBodyRef.current = bodyJson as Json;
         } else {
           let chosen: ArrayBuffer | null = null;
           if (storageBuf) chosen = storageBuf;
@@ -1054,12 +1288,6 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [documentTitle, cloudDocumentId, user, cloudHydrated, trashedAt]);
 
   useEffect(() => {
-    if (!cloudHydrated || !cloudMode || trashedAt) return;
-    const t = window.setTimeout(() => void runCloudCheckpoint(), 90);
-    return () => clearTimeout(t);
-  }, [cloudHydrated, cloudMode, trashedAt, runCloudCheckpoint]);
-
-  useEffect(() => {
     const onHidden = () => {
       if (document.visibilityState !== "hidden") return;
       flushTelemetryPending();
@@ -1067,7 +1295,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         rememberActiveTabBodyJson();
         void persistCloudWorkspace();
         void persistLocalDraft();
-        void runCloudCheckpoint();
+        void runCloudCheckpoint({ recordHistory: "force" });
       }
     };
     const onPageHide = () => {
@@ -1076,7 +1304,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         rememberActiveTabBodyJson();
         void persistCloudWorkspace();
         void persistLocalDraft();
-        void runCloudCheckpoint();
+        void runCloudCheckpoint({ recordHistory: "force" });
       }
     };
     document.addEventListener("visibilitychange", onHidden);
@@ -1338,6 +1566,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         }
         scheduleCloudWorkspaceSave();
         schedulePlaintextSync();
+        scheduleHistoryCheckpointCheck();
       }
       scheduleCloudCheckpoint();
     },
@@ -1346,6 +1575,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       scheduleCloudCheckpoint,
       schedulePlaintextSync,
       scheduleCloudWorkspaceSave,
+      scheduleHistoryCheckpointCheck,
       cloudMode,
     ],
   );
@@ -1634,6 +1864,63 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     });
   }, []);
 
+  const restoreRevisionCheckpoint = useCallback(
+    async (row: RevisionCheckpointRow) => {
+      if (!cloudDocumentId) return;
+      const { body, error } = await loadRevisionCheckpointBody(
+        cloudDocumentId,
+        row.revision,
+        row.storage_path,
+      );
+      if (error || !body || !bodyJsonHasEditorContent(body)) return;
+      const doc = documentFromSyncedBodyJson(body);
+      if (!doc) return;
+      loadSyncedBodyDocument(
+        doc,
+        serverBodyRevRef.current,
+        storageRevisionRef.current,
+      );
+      revisionHeadRef.current = row.revision;
+      revisionCheckpointRef.current = row.revision;
+      lastHistoryCheckpointBodyRef.current = body;
+      bodyDirtyRef.current = true;
+      setAppModal(null);
+      scheduleCloudCheckpoint();
+    },
+    [
+      cloudDocumentId,
+      loadSyncedBodyDocument,
+      scheduleCloudCheckpoint,
+    ],
+  );
+
+  const showVersionHistory = useCallback(() => {
+    if (!cloudDocumentId) return;
+    setAppModal({
+      title: "Version history",
+      wide: true,
+      body: (
+        <DocumentVersionHistory
+          documentId={cloudDocumentId}
+          getLiveBody={() => {
+            const ref = editorRef.current;
+            if (!ref) return null;
+            const comments = ref.getComments() ?? currentCommentsRef.current;
+            return bodyJsonWithComments(
+              (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
+                null) as Json | null,
+              comments,
+            );
+          }}
+          onRestore={(row) => {
+            void restoreRevisionCheckpoint(row);
+          }}
+        />
+      ),
+      confirmLabel: "Close",
+    });
+  }, [cloudDocumentId, restoreRevisionCheckpoint]);
+
   const showShortcutHelp = useCallback(() => {
     setAppModal({
       title: "Keyboard Shortcuts",
@@ -1771,6 +2058,15 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
               >
                 AI report
               </Link>
+            ) : null}
+            {cloudMode && cloudDocumentId && !trashedAt ? (
+              <button
+                type="button"
+                className="docx-toolbar-link docx-toolbar-link--btn"
+                onClick={showVersionHistory}
+              >
+                Version history
+              </button>
             ) : null}
             {cloudMode && livePresencePeers.length > 0 ? (
               <span
@@ -1955,7 +2251,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           }}
         >
           <div
-            className="docs-app-modal"
+            className={`docs-app-modal${appModal.wide ? " docs-app-modal--wide" : ""}`}
             role="dialog"
             aria-modal="true"
             aria-labelledby="docs-app-modal-title"

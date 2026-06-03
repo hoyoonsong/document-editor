@@ -11,6 +11,8 @@ import {
   syncBodiesEqual,
   extractCommentsFromBodyJson,
   mergeCloudTabBodyJson,
+  bodyJsonHasEditorContent,
+  pickSubstantiveBodyJson,
 } from './documentBodySync'
 
 function makeFormattedDoc() {
@@ -43,6 +45,27 @@ function makeFormattedDoc() {
   doc.package.document.content.push(para2)
   return doc
 }
+
+describe('bodyJsonHasEditorContent', () => {
+  it('rejects empty and truncated bodies', () => {
+    expect(bodyJsonHasEditorContent(null)).toBe(false)
+    expect(bodyJsonHasEditorContent({ content: [] } as never)).toBe(false)
+    expect(
+      bodyJsonHasEditorContent({ _truncated: true, content: [{ type: 'paragraph' }] } as never),
+    ).toBe(false)
+  })
+
+  it('accepts bodies with blocks', () => {
+    const snap = snapshotDocumentBodyJson(createEmptyDocument())
+    expect(bodyJsonHasEditorContent(snap as never)).toBe(true)
+  })
+
+  it('pickSubstantiveBodyJson prefers non-empty tab body', () => {
+    const docBody = { content: [{ type: 'paragraph', content: [] }] } as never
+    const tabBody = { content: [] } as never
+    expect(pickSubstantiveBodyJson(tabBody, docBody)).toEqual(docBody)
+  })
+})
 
 describe('documentBodySync v3 compaction', () => {
   it('assigns stable blockId from paraId when present', () => {

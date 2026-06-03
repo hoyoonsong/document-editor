@@ -776,6 +776,29 @@ export function mergeCloudTabBodyJson(
  * Build a loadable `Document` from synced `doc_body_json` (same shape as
  * `package.document`). Used when there is no `.docx` in Storage yet.
  */
+/** True when synced JSON represents a non-empty editor body (not truncated / placeholder). */
+export function bodyJsonHasEditorContent(bodyJson: Json | null): boolean {
+  if (bodyJson == null || typeof bodyJson !== "object" || Array.isArray(bodyJson))
+    return false;
+  const o = bodyJson as Record<string, unknown>;
+  if (o._truncated === true || o._error) return false;
+  const content = o.content;
+  return Array.isArray(content) && content.length > 0;
+}
+
+/** Prefer the first body that actually has blocks (workspace tab vs document row). */
+export function pickSubstantiveBodyJson(
+  ...candidates: (Json | null | undefined)[]
+): Json | null {
+  for (const c of candidates) {
+    if (bodyJsonHasEditorContent(c ?? null)) return c ?? null;
+  }
+  for (const c of candidates) {
+    if (c != null && typeof c === "object" && !Array.isArray(c)) return c;
+  }
+  return null;
+}
+
 export function documentFromSyncedBodyJson(
   bodyJson: Json | null,
 ): Document | null {
