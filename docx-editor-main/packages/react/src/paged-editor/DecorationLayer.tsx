@@ -28,6 +28,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EditorState } from 'prosemirror-state';
 import type { Decoration, EditorView } from 'prosemirror-view';
+import { findBodyEmptyRuns, findBodyPmSpans } from '@eigenpal/docx-core/layout-bridge';
 import { createRenderedDomContext } from '../plugin-api/RenderedDomContext';
 import type { LayoutSelectionGate } from './LayoutSelectionGate';
 
@@ -140,6 +141,49 @@ function syncDecorations(
       if (!dom) continue;
       const coords = ctx.getCoordinatesForPosition(from);
       if (!coords) continue;
+      const isAutofillGhost =
+        dom.classList.contains('docx-autofill-ghost-wrap') ||
+        dom.querySelector('.docx-autofill-ghost') != null;
+      if (isAutofillGhost) {
+        const ghostText =
+          dom.querySelector('.docx-autofill-ghost')?.textContent ?? dom.textContent ?? '';
+        const spanAtCursor = findSpanAtPos(pagesContainer, from);
+        const metrics = spanAtCursor
+          ? getContentMetrics(spanAtCursor, pagesContainer.getBoundingClientRect(), coords.x, zoom)
+          : {
+              firstLineMax: Math.max(80, 468 - coords.x),
+              contentLeft: coords.x,
+              contentWidth: Math.max(80, 468 - coords.x),
+            };
+        const font = spanAtCursor
+          ? fontFromSpan(spanAtCursor, zoom)
+          : `${coords.height}px sans-serif`;
+        const lines = layoutGhostLines(
+          ghostText,
+          metrics.firstLineMax,
+          metrics.contentWidth,
+          font,
+        );
+        const lineHeight = coords.height;
+        for (let i = 0; i < lines.length; i++) {
+          const lineEl = document.createElement('span');
+          lineEl.className = 'docx-autofill-ghost';
+          lineEl.textContent = lines[i];
+          lineEl.setAttribute('aria-hidden', 'true');
+          const left =
+            (i === 0 ? coords.x : metrics.contentLeft) + offset.x;
+          const top = coords.y + offset.y + i * lineHeight;
+          const maxW = i === 0 ? metrics.firstLineMax : metrics.contentWidth;
+          lineEl.style.cssText =
+            `position:absolute;left:${left}px;top:${top}px;` +
+            `max-width:${maxW}px;box-sizing:border-box;` +
+            `white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;` +
+            `color:#9aa0a6;opacity:0.85;pointer-events:none;`;
+          fragment.appendChild(lineEl);
+        }
+        continue;
+      }
+
       const wrapper = document.createElement('div');
       wrapper.style.cssText =
         `position:absolute;left:${coords.x + offset.x}px;top:${coords.y + offset.y}px;` +
@@ -226,4 +270,100 @@ function getWidgetDOM(d: Decoration, view: EditorView): HTMLElement | null {
 function getDecorationAttrs(d: Decoration): Record<string, string> | null {
   const type = (d as unknown as { type?: { attrs?: Record<string, string> } }).type;
   return type?.attrs ?? null;
+}
+
+function findSpanAtPos(pagesContainer: HTMLElement, pmPos: number): HTMLElement | null {
+  const spans = findBodyPmSpans(pagesContainer);
+
+  for (const spanEl of spans) {
+    const pmStart = Number(spanEl.dataset.pmStart);
+    const pmEnd = Number(spanEl.dataset.pmEnd);
+
+    if (spanEl.classList.contains('layout-run-tab')) {
+      if (pmPos >= pmStart && pmPos < pmEnd) return spanEl;
+      continue;
+    }
+
+    if (pmPos >= pmStart && pmPos <= pmEnd) return spanEl;
+  }
+
+  const emptyRuns = findBodyEmptyRuns(pagesContainer);
+  for (const emptyRun of emptyRuns) {
+    const paragraph = emptyRun.closest('.layout-paragraph') as HTMLElement | null;
+    if (!paragraph) continue;
+    const pmStart = Number(paragraph.dataset.pmStart);
+    const pmEnd = Number(paragraph.dataset.pmEnd);
+    if (pmPos >= pmStart && pmPos <= pmEnd) return emptyRun as HTMLElement;
+  }
+
+  return null;
+}
+
+function getContentMetrics(
+  spanEl: HTMLElement,
+  containerRect: DOMRect,
+  cursorX: number,
+  zoom: number,
+): { firstLineMax: number; contentLeft: number; contentWidth: number } {
+  const contentEl =
+    (spanEl.closest('.layout-page-content') as HTMLElement | null) ??
+    (spanEl.closest('.layout-page') as HTMLElement | null);
+  if (!contentEl) {
+    return {
+      firstLineMax: Math.max(80, 468 - cursorX),
+      contentLeft: cursorX,
+      contentWidth: Math.max(80, 468 - cursorX),
+    };
+  }
+
+  const contentRect = contentEl.getBoundingClientRect();
+  const contentLeft = (contentRect.left - containerRect.left) / zoom;
+  const contentRight = (contentRect.right - containerRect.left) / zoom;
+  const contentWidth = contentRect.width / zoom;
+
+  return {
+    firstLineMax: Math.max(40, contentRight - cursorX - 2),
+    contentLeft,
+    contentWidth: Math.max(40, contentWidth - 2),
+  };
+}
+
+function fontFromSpan(spanEl: HTMLElement, zoom: number): string {
+  const style = getComputedStyle(spanEl);
+  const sizePx = parseFloat(style.fontSize) / zoom;
+  return `${style.fontStyle} ${style.fontWeight} ${sizePx}px ${style.fontFamily}`;
+}
+
+function layoutGhostLines(
+  text: string,
+  firstLineMaxWidth: number,
+  fullLineWidth: number,
+  font: string,
+): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return [trimmed];
+
+  ctx.font = font;
+  const measure = (s: string) => ctx.measureText(s).width;
+  const words = trimmed.split(/\s+/);
+  const lines: string[] = [];
+  let line = '';
+  let maxWidth = firstLineMaxWidth;
+
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (line && measure(candidate) > maxWidth) {
+      lines.push(line);
+      line = word;
+      maxWidth = fullLineWidth;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
 }

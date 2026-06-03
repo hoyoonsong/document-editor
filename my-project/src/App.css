@@ -5330,6 +5330,10 @@
 .agent-session-tabs-bar {
   position: relative;
   flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
   border-bottom: 1px solid #e8eaed;
   background: #fafbfc;
 }
@@ -6061,3 +6065,270 @@
   color: #5f6368;
   margin-top: 2px;
 }
+
+/* --- Autofill (ghost text + context panel) --- */
+.docx-autofill-ghost-wrap {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  vertical-align: baseline;
+}
+
+.docx-autofill-ghost {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  color: #9aa0a6;
+  opacity: 0.85;
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.autofill-settings-textarea,
+.autofill-settings-input {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 640px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid #dadce0;
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+}
+
+.autofill-sample-list {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+}
+
+.autofill-sample-list__item {
+  padding: 12px 0;
+  border-top: 1px solid #e8eaed;
+}
+
+.autofill-sample-list__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.autofill-sample-list__excerpt {
+  margin: 6px 0 0;
+  color: #5f6368;
+  font-size: 13px;
+}
+
+.autofill-context-panel {
+  padding: 12px 14px 16px;
+  border-bottom: 1px solid #e8eaed;
+}
+
+.autofill-context-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.autofill-context-panel__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.autofill-context-panel__quota {
+  font-size: 12px;
+  color: #5f6368;
+}
+
+.autofill-context-panel__hint {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: #5f6368;
+  line-height: 1.4;
+}
+
+.autofill-context-panel__hint kbd {
+  padding: 1px 5px;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  background: #f1f3f4;
+  font-size: 11px;
+}
+
+.autofill-context-panel__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.autofill-context-panel__preview {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8f9fa;
+  font-size: 13px;
+  color: #3c4043;
+}
+
+.autofill-context-panel__status {
+  margin: 4px 0;
+  font-size: 12px;
+  color: #5f6368;
+}
+
+.autofill-context-panel__btn {
+  margin-top: 8px;
+}
+
+.autofill-context-panel__link {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 13px;
+  color: #174ea6;
+}
+
+.autofill-context-panel__notice {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: #b06000;
+  background: #fef7e0;
+  border-bottom: 1px solid #f9e6a8;
+}
+
+.docx-side-panel-stack {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.docx-side-panel-stack .agent-panel-content {
+  flex: 1;
+  min-height: 0;
+}
+
+.doc-ai-context-bar {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e8eaed;
+  background: #fafafa;
+}
+
+.doc-ai-context-bar__label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5f6368;
+  margin-bottom: 4px;
+}
+
+.doc-ai-context-bar__prompt {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid #dadce0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  resize: vertical;
+  min-height: 44px;
+}
+
+.doc-ai-context-bar__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.doc-ai-context-bar__style-label {
+  flex: 1;
+  min-width: 120px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5f6368;
+}
+
+.doc-ai-context-bar__select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 4px 6px;
+  border: 1px solid #dadce0;
+  border-radius: 6px;
+  font-size: 12px;
+  background: #fff;
+}
+
+.doc-ai-context-bar__link-btn {
+  border: none;
+  background: none;
+  padding: 4px 0;
+  font-size: 11px;
+  color: #174ea6;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.doc-ai-context-bar__link-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.doc-ai-context-bar__add {
+  margin-top: 6px;
+}
+
+.doc-ai-context-bar__hint-row {
+  margin-top: 6px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.doc-ai-usage-meter {
+  margin-left: auto;
+  padding: 0 8px 4px;
+  font-size: 9px;
+  line-height: 1.2;
+  color: #9aa0a6;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.docs-modal__actions--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.docs-modal__actions--stack .docs-btn {
+  width: 100%;
+}
+
+.docs-btn--ghost {
+  background: transparent;
+  border-color: transparent;
+  color: #5f6368;
+}
+
+.docs-modal__error {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #c5221f;
+}
+

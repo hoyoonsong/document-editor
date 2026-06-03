@@ -14,5 +14,5 @@ export function canViewAiReport(permissions: FeaturePermissions | null | undefin
 }
 
 export function canUseAiAutofill(permissions: FeaturePermissions | null | undefined): boolean {
-  return permissions?.ai_autofill_enabled ?? false
+  return permissions?.ai_autofill_enabled ?? true
 }

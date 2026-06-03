@@ -407,6 +407,28 @@ const HiddenProseMirrorComponent = forwardRef<HiddenProseMirrorRef, HiddenProseM
     }, [document, styles, extensionManager, externalPlugins]);
     // NOTE: onSelectionChange removed from dependencies - accessed via ref to prevent infinite loops
 
+    // Rebind external plugins when the parent adds/removes them without changing
+    // document identity (e.g. AI feature flags resolve after first paint).
+    const externalPluginsKey = externalPlugins
+      .map((p) => String(p.spec?.key ?? p.key?.key ?? ''))
+      .join('|');
+
+    useEffect(() => {
+      if (!viewRef.current || isDestroyingRef.current || !isInitializedRef.current) return;
+
+      const view = viewRef.current;
+      const plugins = [...externalPlugins, ...(extensionManager?.getPlugins() ?? [])];
+      const newState = EditorState.create({
+        doc: view.state.doc,
+        schema: view.state.schema,
+        plugins,
+        selection: view.state.selection,
+        storedMarks: view.state.storedMarks,
+      });
+      view.updateState(newState);
+      onSelectionChangeRef.current?.(newState);
+    }, [externalPluginsKey, extensionManager, externalPlugins]);
+
     // Update editable state
     useEffect(() => {
       if (!viewRef.current) return;

@@ -123,6 +123,7 @@ export async function persistAgentMessage(args: {
   content: string
   toolCalls?: AgentToolCall[]
   model?: string
+  countTowardQuota?: boolean
 }): Promise<{ ok: boolean; error?: string; id?: string }> {
   const rowId =
     args.messageId && UUID_RE.test(args.messageId) ? args.messageId : crypto.randomUUID()
@@ -146,7 +147,7 @@ export async function persistAgentMessage(args: {
     return { ok: false, error: error.message }
   }
 
-  if (args.role === 'assistant') {
+  if (args.role === 'assistant' && args.countTowardQuota !== false) {
     const approxTokens = Math.max(
       1,
       Math.round((args.content.length + JSON.stringify(args.toolCalls ?? []).length) / 4),

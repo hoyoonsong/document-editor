@@ -31,7 +31,7 @@ function patchRowPermissions(
   const existing = permissionsForRow(row)
   const next: PermissionsRow = {
     user_id: row.id,
-    ai_autofill_enabled: existing?.ai_autofill_enabled ?? false,
+    ai_autofill_enabled: existing?.ai_autofill_enabled ?? true,
     ai_report_visible: existing?.ai_report_visible ?? true,
     ai_agent_enabled: existing?.ai_agent_enabled ?? true,
     created_at: existing?.created_at ?? new Date().toISOString(),
@@ -287,7 +287,7 @@ export function AdminPage() {
                     </td>
                     <td>
                       <AdminToggle
-                        checked={perms?.ai_autofill_enabled ?? false}
+                        checked={perms?.ai_autofill_enabled ?? true}
                         onChange={(on) =>
                           void setPermission(r.id, { ai_autofill_enabled: on })
                         }

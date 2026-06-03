@@ -10,6 +10,7 @@ import { DocxEditorPage } from "./pages/DocxEditorPage";
 import { DocumentReportPage } from "./pages/DocumentReportPage";
 import { AdminPage } from "./pages/AdminPage";
 import { SettingsIntegrationsPage } from "./pages/SettingsIntegrationsPage";
+import { SettingsAutofillPage } from "./pages/SettingsAutofillPage";
 import { ShareLinkPage } from "./pages/ShareLinkPage";
 
 function App() {
@@ -42,6 +43,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <DocumentReportPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/settings/autofill"
+            element={
+              <ProtectedRoute>
+                <SettingsAutofillPage />
               </ProtectedRoute>
             }
           />

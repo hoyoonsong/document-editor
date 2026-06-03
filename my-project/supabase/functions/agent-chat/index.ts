@@ -28,6 +28,10 @@ Guidelines:
 
 You will receive a CONTEXT block with selection/page hints — use it when relevant.`
 
+const LITE_SYSTEM_PROMPT = `You are a writing assistant inside a document editor. The user has reached their monthly AI tool allowance, so you cannot read or edit the document.
+
+Help with general writing advice, brainstorming, and questions they paste into the chat. Be concise. If they need document-specific help, suggest upgrading their plan or pasting relevant excerpts.`
+
 function formatContext(ctx: Record<string, unknown> | undefined): string {
   if (!ctx) return ''
   const lines: string[] = []
@@ -50,7 +54,6 @@ function formatContext(ctx: Record<string, unknown> | undefined): string {
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') return corsOptions()
-  if (req.method !== 'POST') return corsJson({ error: 'Method not allowed' }, 405)
 
   const openaiKey = Deno.env.get('OPENAI_API_KEY')
   if (!openaiKey) {
@@ -77,7 +80,35 @@ serve(async (req) => {
   } = await userClient.auth.getUser(authHeader.replace('Bearer ', ''))
   if (userErr || !user) return corsJson({ error: 'Invalid session' }, 401)
 
-  let body: { messages?: unknown; context?: Record<string, unknown> }
+  const url = new URL(req.url)
+
+  if (req.method === 'GET' && url.searchParams.get('quota') === '1') {
+    const { data, error } = await userClient.rpc('check_agent_quota', {
+      p_user_id: user.id,
+    })
+    if (error) return corsJson({ error: error.message }, 500)
+    const row = data?.[0] as {
+      used_this_month: number
+      monthly_limit: number
+      remaining: number
+    } | undefined
+    if (!row) return corsJson({ error: 'quota check failed' }, 500)
+    return corsJson({
+      quota: {
+        used: row.used_this_month,
+        limit: row.monthly_limit,
+        remaining: row.remaining,
+      },
+    })
+  }
+
+  if (req.method !== 'POST') return corsJson({ error: 'Method not allowed' }, 405)
+
+  let body: {
+    messages?: unknown
+    context?: Record<string, unknown>
+    withoutTools?: boolean
+  }
   try {
     body = await req.json()
   } catch {
@@ -88,14 +119,50 @@ serve(async (req) => {
     return corsJson({ error: 'messages required' }, 400)
   }
 
+  const withoutTools = body.withoutTools === true
+
+  if (!withoutTools) {
+    const { data: quotaRows, error: quotaErr } = await userClient.rpc(
+      'check_agent_quota',
+      { p_user_id: user.id },
+    )
+    if (quotaErr) return corsJson({ error: quotaErr.message }, 500)
+    const quota = quotaRows?.[0] as {
+      allowed: boolean
+      used_this_month: number
+      monthly_limit: number
+      remaining: number
+    } | undefined
+    if (!quota) return corsJson({ error: 'quota check failed' }, 500)
+    if (!quota.allowed) {
+      return corsJson(
+        {
+          error: 'quota_exceeded',
+          quota: {
+            used: quota.used_this_month,
+            limit: quota.monthly_limit,
+            remaining: quota.remaining,
+          },
+        },
+        429,
+      )
+    }
+  }
+
   const modelId = Deno.env.get('OPENAI_MODEL') ?? 'gpt-4o-mini'
 
   const result = streamText({
     model: openai(modelId, { apiKey: openaiKey }),
-    system: SYSTEM_PROMPT + formatContext(body.context),
+    system: withoutTools
+      ? LITE_SYSTEM_PROMPT
+      : SYSTEM_PROMPT + formatContext(body.context),
     messages: await convertToModelMessages(body.messages),
-    tools,
-    stopWhen: stepCountIs(12),
+    ...(withoutTools
+      ? {}
+      : {
+          tools,
+          stopWhen: stepCountIs(12),
+        }),
   })
 
   return result.toUIMessageStreamResponse({

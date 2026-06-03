@@ -336,6 +336,12 @@ export function LanderPage() {
               ) : null}
               <Link
                 className="lander-btn lander-btn--ghost"
+                to="/settings/autofill"
+              >
+                Autofill
+              </Link>
+              <Link
+                className="lander-btn lander-btn--ghost"
                 to="/settings/integrations"
               >
                 Integrations

@@ -44,20 +44,32 @@ function formatContext(ctx: AgentContextSnapshot | undefined): string {
   return lines.length > 0 ? `\n\n[CONTEXT]\n${lines.join('\n')}` : ''
 }
 
+const LITE_SYSTEM_PROMPT = `You are a writing assistant inside a document editor. The user has reached their monthly AI tool allowance, so you cannot read or edit the document.
+
+Help with general writing advice, brainstorming, and questions they paste into the chat. Be concise. If they need document-specific help, suggest upgrading their plan or pasting relevant excerpts.`
+
 export type AgentChatRequestBody = {
   messages: UIMessage[]
   context?: AgentContextSnapshot
+  withoutTools?: boolean
 }
 
 export async function runAgentChatStream(body: AgentChatRequestBody, apiKey: string) {
   const modelId = process.env.OPENAI_MODEL ?? 'gpt-4o-mini'
   const openai = createOpenAI({ apiKey })
+  const withoutTools = body.withoutTools === true
 
   return streamText({
     model: openai(modelId),
-    system: SYSTEM_PROMPT + formatContext(body.context),
+    system: withoutTools
+      ? LITE_SYSTEM_PROMPT
+      : SYSTEM_PROMPT + formatContext(body.context),
     messages: await convertToModelMessages(body.messages),
-    tools: tools as unknown as ToolSet,
-    stopWhen: stepCountIs(12),
+    ...(withoutTools
+      ? {}
+      : {
+          tools: tools as unknown as ToolSet,
+          stopWhen: stepCountIs(12),
+        }),
   })
 }

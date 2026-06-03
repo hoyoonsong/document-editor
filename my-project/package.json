@@ -13,6 +13,7 @@
     "eval:sync-payload": "node scripts/eval-sync-payload.mjs"
   },
   "dependencies": {
+    "@ai-sdk/groq": "^3.0.39",
     "@ai-sdk/openai": "^3.0.67",
     "@ai-sdk/react": "^3.0.197",
     "@eigenpal/docx-editor-agents": "file:../docx-editor-main/packages/agent-use",

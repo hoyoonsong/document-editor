@@ -21,6 +21,7 @@ export interface Database {
           organization_id: string | null
           drive_scope_granted_at: string | null
           style_corpus_updated_at: string | null
+          default_autofill_prompt: string | null
           created_at: string
           updated_at: string
         }
@@ -35,6 +36,7 @@ export interface Database {
           organization_id?: string | null
           drive_scope_granted_at?: string | null
           style_corpus_updated_at?: string | null
+          default_autofill_prompt?: string | null
         }
         Update: Partial<Database['public']['Tables']['profiles']['Insert']>
       }
@@ -73,6 +75,8 @@ export interface Database {
           deleted_at: string | null
           revision_head: number
           revision_checkpoint: number
+          autofill_context_prompt: string | null
+          autofill_style_sample_id: string | null
         }
         Insert: {
           id?: string
@@ -183,8 +187,9 @@ export interface Database {
         Row: {
           id: string
           user_id: string
-          source: string
-          drive_file_id: string
+          source: 'google_drive' | 'manual' | 'document'
+          drive_file_id: string | null
+          document_id: string | null
           mime_type: string | null
           title: string | null
           excerpt_text: string
@@ -194,8 +199,9 @@ export interface Database {
         Insert: {
           id?: string
           user_id: string
-          source?: string
-          drive_file_id: string
+          source?: 'google_drive' | 'manual' | 'document'
+          drive_file_id?: string | null
+          document_id?: string | null
           mime_type?: string | null
           title?: string | null
           excerpt_text: string
@@ -449,6 +455,36 @@ export interface Database {
           byte_size: number
           created_at: string
         }[]
+      }
+      check_autofill_quota: {
+        Args: { p_user_id: string }
+        Returns: {
+          allowed: boolean
+          used_this_month: number
+          monthly_limit: number
+          remaining: number
+        }[]
+      }
+      check_agent_quota: {
+        Args: { p_user_id: string }
+        Returns: {
+          allowed: boolean
+          used_this_month: number
+          monthly_limit: number
+          remaining: number
+        }[]
+      }
+      autofill_monthly_limit: {
+        Args: { p_tier: string }
+        Returns: number
+      }
+      agent_monthly_unit_limit: {
+        Args: { p_tier: string }
+        Returns: number
+      }
+      agent_usage_units: {
+        Args: { p_approx_tokens: number }
+        Returns: number
       }
     }
   }

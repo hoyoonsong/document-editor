@@ -19,9 +19,16 @@ import {
 import { IcDocsTab } from "./components/DocsIcons";
 import { buildOutline, type OutlineItem } from "./docxOutline";
 import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
+import { createDocxAutofillPlugin } from "./docxAutofillPlugin";
+import { AutofillContextPanel } from "./components/AutofillContextPanel";
+import { AiQuotaExhaustedModal } from "./components/AiQuotaExhaustedModal";
+import type { AiQuotaFeature } from "./components/AiQuotaExhaustedModal";
+import type { AiQuota } from "./lib/aiUsageLimits";
+import { fetchAgentQuotaRpc, fetchAutofillQuotaRpc } from "./lib/aiQuota";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useAuth } from "./auth/AuthProvider";
 import { useAiAgentAccess } from "./hooks/useAiAgentAccess";
+import { useAiAutofillAccess } from "./hooks/useAiAutofillAccess";
 import { useAiReportAccess } from "./hooks/useAiReportAccess";
 import { restoreDocument } from "./lib/documents";
 import {
@@ -59,6 +66,7 @@ import { revisionBodyByteSize } from "./documentRevisionLog";
 import type { Json } from "./types/database";
 
 const AGENT_PANEL_PREF_KEY = "doc-editor:agent-panel-open";
+const AI_LIMITED_MODE_KEY = "doc-ai-limited-mode";
 /** Version history tick (~1/min). Autosave uses its own 5s debounce — do not mix. */
 const HISTORY_VERSION_TICK_MS = 55_000;
 /** Debounced check for milestone versions (paste / large edit) without tying to autosave. */
@@ -237,6 +245,19 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     useAiReportAccess();
   const { canUse: canUseAiAgent, loading: aiAgentAccessLoading } =
     useAiAgentAccess();
+  const { canUse: canUseAiAutofill, loading: aiAutofillAccessLoading } =
+    useAiAutofillAccess();
+  const [autofillQuota, setAutofillQuota] = useState<AiQuota | null>(null);
+  const [agentQuota, setAgentQuota] = useState<AiQuota | null>(null);
+  const [aiLimitedMode, setAiLimitedMode] = useState(() => {
+    try {
+      return sessionStorage.getItem(AI_LIMITED_MODE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [quotaModalFeature, setQuotaModalFeature] =
+    useState<AiQuotaFeature | null>(null);
   const [agentPanelOpen, setAgentPanelOpenState] = useState(
     readAgentPanelPreference,
   );
@@ -254,10 +275,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   trashedAtRef.current = trashedAt;
 
   useEffect(() => {
-    if (!aiAgentAccessLoading && !canUseAiAgent) {
+    if (!aiAgentAccessLoading && !canUseAiAgent && !canUseAiAutofill) {
       setAgentPanelOpenState(false);
     }
-  }, [aiAgentAccessLoading, canUseAiAgent]);
+  }, [aiAgentAccessLoading, canUseAiAgent, aiAutofillAccessLoading, canUseAiAutofill]);
 
   const initialTabId = useMemo(() => newTabId(), []);
   /** Stable per mount for same-origin BroadcastChannel (cross-tab/window dedupe). */
@@ -430,7 +451,67 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     pendingTelemetryRef.current.push(...rows);
   }, []);
 
+  useEffect(() => {
+    if (!user?.id) return;
+    void fetchAgentQuotaRpc().then(setAgentQuota);
+  }, [user?.id, canUseAiAgent]);
+
+  useEffect(() => {
+    if (!user?.id || !canUseAiAutofill) return;
+    void fetchAutofillQuotaRpc().then(setAutofillQuota);
+  }, [user?.id, canUseAiAutofill]);
+
+  const enableAiLimitedMode = useCallback(() => {
+    setAiLimitedMode(true);
+    try {
+      sessionStorage.setItem(AI_LIMITED_MODE_KEY, "1");
+    } catch {
+      /* ignore */
+    }
+    setQuotaModalFeature(null);
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id || !canUseAiAutofill || aiAutofillAccessLoading || !cloudHydrated) return;
+    const view = editorRef.current?.getEditorRef?.()?.getView?.();
+    if (!view) return;
+    // Nudge autofill plugin after permissions resolve (meta-only tr → view.update).
+    view.dispatch(view.state.tr);
+  }, [user?.id, canUseAiAutofill, aiAutofillAccessLoading, cloudHydrated]);
+
+  const getAutofillAuthHeaders = useCallback(async () => {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    return {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+    };
+  }, []);
+
   const smartTypingPlugin = useMemo(() => createDocxSmartTypingPlugin(), []);
+
+  const autofillConfigRef = useRef({
+    enabled: false,
+    documentId: null as string | null,
+    getAuthHeaders: getAutofillAuthHeaders,
+    onQuotaUpdate: setAutofillQuota,
+    onQuotaExceeded: (_quota: AiQuota) => {},
+  });
+  autofillConfigRef.current = {
+    enabled: Boolean(canUseAiAutofill && cloudDocumentId && !trashedAt && !aiLimitedMode),
+    documentId: cloudDocumentId ?? null,
+    getAuthHeaders: getAutofillAuthHeaders,
+    onQuotaUpdate: setAutofillQuota,
+    onQuotaExceeded: (quota) => {
+      setAutofillQuota(quota);
+      setQuotaModalFeature("autofill");
+    },
+  };
+
+  const autofillPlugin = useMemo(() => {
+    if (!cloudDocumentId) return null;
+    return createDocxAutofillPlugin(() => autofillConfigRef.current);
+  }, [cloudDocumentId]);
 
   const telemetryPlugin = useMemo(() => {
     if (!cloudDocumentId || !user?.id) return null;
@@ -446,8 +527,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const docxExternalPlugins = useMemo(() => {
     const list = [smartTypingPlugin];
     if (telemetryPlugin) list.push(telemetryPlugin);
+    if (autofillPlugin) list.push(autofillPlugin);
     return list;
-  }, [smartTypingPlugin, telemetryPlugin]);
+  }, [smartTypingPlugin, telemetryPlugin, autofillPlugin]);
 
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const plaintextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2178,21 +2260,41 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                     user &&
                     cloudDocumentId &&
                     !trashedAt &&
-                    canUseAiAgent &&
-                    !aiAgentAccessLoading
+                    (canUseAiAgent || canUseAiAutofill) &&
+                    !aiAgentAccessLoading &&
+                    !aiAutofillAccessLoading
                       ? {
                           open: agentPanelOpen,
                           onOpenChange: setAgentPanelOpen,
-                          title: "Agent",
+                          title: "Assistant",
                           defaultWidth: 380,
                           minWidth: 300,
                           maxWidth: 520,
                           render: () => (
-                            <GeneralPurposeAgentPanel
-                              editorRef={editorRef}
-                              documentId={cloudDocumentId}
-                              userId={user.id}
-                            />
+                            <div className="docx-side-panel-stack">
+                              {canUseAiAutofill ? (
+                                <AutofillContextPanel
+                                  documentId={cloudDocumentId}
+                                  userId={user.id}
+                                  documentTitle={documentTitle}
+                                  editorRef={editorRef}
+                                  onAutofillQuotaChange={setAutofillQuota}
+                                />
+                              ) : null}
+                              {canUseAiAgent ? (
+                                <GeneralPurposeAgentPanel
+                                  editorRef={editorRef}
+                                  documentId={cloudDocumentId}
+                                  userId={user.id}
+                                  agentQuota={agentQuota}
+                                  autofillQuota={autofillQuota}
+                                  showAutofillUsage={canUseAiAutofill}
+                                  withoutTools={aiLimitedMode}
+                                  onAgentQuotaChange={setAgentQuota}
+                                  onQuotaExceeded={() => setQuotaModalFeature("agent")}
+                                />
+                              ) : null}
+                            </div>
                           ),
                         }
                       : undefined
@@ -2280,6 +2382,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           </div>
         </div>
       ) : null}
+      <AiQuotaExhaustedModal
+        open={quotaModalFeature !== null}
+        feature={quotaModalFeature ?? "agent"}
+        onContinueWithoutTools={enableAiLimitedMode}
+        onClose={() => setQuotaModalFeature(null)}
+      />
     </div>
   );
 }

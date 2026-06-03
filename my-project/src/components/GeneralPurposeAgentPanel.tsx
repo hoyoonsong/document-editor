@@ -16,6 +16,8 @@ import { toAgentMessages } from '@eigenpal/docx-editor-agents/ai-sdk/react'
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls } from 'ai'
 import { AgentSessionHistory } from './AgentSessionHistory'
 import { AgentSessionTabs } from './AgentSessionTabs'
+import { fetchAgentQuotaClient } from '../lib/agentClient'
+import type { AiQuota } from '../lib/aiUsageLimits'
 import {
   agentMessagesToChatLog,
   appendInFlightToLog,
@@ -29,6 +31,7 @@ import {
   type AgentSessionSummary,
   type StoredAgentMessage,
 } from '../lib/agentInteractions'
+import { AiUsageMeter } from './AiUsageMeter'
 import { supabase } from '../lib/supabaseClient'
 
 const SUGGESTIONS = [
@@ -46,6 +49,18 @@ function agentChatApiUrl(): string {
   }
   const base = import.meta.env.VITE_SUPABASE_URL
   return `${base}/functions/v1/agent-chat`
+}
+
+type Props = {
+  editorRef: React.RefObject<DocxEditorRef | null>
+  documentId: string
+  userId: string
+  agentQuota: AiQuota | null
+  autofillQuota: AiQuota | null
+  showAutofillUsage: boolean
+  withoutTools: boolean
+  onAgentQuotaChange: (quota: AiQuota) => void
+  onQuotaExceeded: () => void
 }
 
 function agentMessageToStoredRow(
@@ -88,16 +103,16 @@ function sessionsWithEphemeral(
   ]
 }
 
-type Props = {
-  editorRef: React.RefObject<DocxEditorRef | null>
-  documentId: string
-  userId: string
-}
-
 export function GeneralPurposeAgentPanel({
   editorRef,
   documentId,
   userId,
+  agentQuota,
+  autofillQuota,
+  showAutofillUsage,
+  withoutTools,
+  onAgentQuotaChange,
+  onQuotaExceeded,
 }: Props) {
   const [input, setInput] = useState('')
   const [conversationLog, setConversationLog] = useState<AgentMessage[]>([])
@@ -118,8 +133,25 @@ export function GeneralPurposeAgentPanel({
   })
   const getContextRef = useRef(getContext)
   getContextRef.current = getContext
+  const withoutToolsRef = useRef(withoutTools)
+  withoutToolsRef.current = withoutTools
 
   const chatRef = useRef<{ addToolResult: (args: unknown) => Promise<void> } | null>(null)
+
+  const refreshAgentQuota = useCallback(async () => {
+    const { data } = await supabase.auth.getSession()
+    const token = data.session?.access_token
+    if (!token) return
+    const quota = await fetchAgentQuotaClient({
+      Authorization: `Bearer ${token}`,
+      apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+    })
+    if (quota) onAgentQuotaChange(quota)
+  }, [onAgentQuotaChange])
+
+  useEffect(() => {
+    void refreshAgentQuota()
+  }, [refreshAgentQuota])
 
   const openSessionIdSet = useMemo(() => new Set(openSessionIds), [openSessionIds])
 
@@ -163,7 +195,10 @@ export function GeneralPurposeAgentPanel({
               ...storedRowsToUiMessages(storedRowsRef.current),
               ...inFlight,
             ],
-            context: getContextRef.current(),
+            context: withoutToolsRef.current
+              ? undefined
+              : getContextRef.current(),
+            withoutTools: withoutToolsRef.current,
           },
         }),
       }),
@@ -174,8 +209,18 @@ export function GeneralPurposeAgentPanel({
     id: `agent-${documentId}-${userId}`,
     messages: [],
     transport,
-    sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithToolCalls,
+    sendAutomaticallyWhen: (opts) => {
+      if (withoutToolsRef.current) return false
+      return lastAssistantMessageIsCompleteWithToolCalls(opts)
+    },
+    onError: (err) => {
+      if (err.message.includes('quota') || err.message.includes('429')) {
+        void refreshAgentQuota()
+        if (!withoutToolsRef.current) onQuotaExceeded()
+      }
+    },
     onToolCall: ({ toolCall }) => {
+      if (withoutToolsRef.current) return
       const result = executeToolCall(
         toolCall.toolName,
         (toolCall.input ?? {}) as Record<string, unknown>,
@@ -234,7 +279,10 @@ export function GeneralPurposeAgentPanel({
         role: 'assistant',
         content: assistant.text,
         toolCalls: toolCallsForStorage(assistant.toolCalls),
+        countTowardQuota: !withoutToolsRef.current,
       })
+
+      void refreshAgentQuota()
 
       chat.setMessages([])
     },
@@ -350,6 +398,11 @@ export function GeneralPurposeAgentPanel({
       const text = (overrideText ?? input).trim()
       if (!text || isLoading) return
 
+      if (!withoutTools && agentQuota && agentQuota.remaining <= 0) {
+        onQuotaExceeded()
+        return
+      }
+
       const userMsg: AgentMessage = {
         id: crypto.randomUUID(),
         role: 'user',
@@ -392,7 +445,7 @@ export function GeneralPurposeAgentPanel({
       })
       if (!overrideText) setInput('')
     },
-    [chat, documentId, userId, input, isLoading, syncAllSessions],
+    [chat, documentId, userId, input, isLoading, syncAllSessions, withoutTools, agentQuota, onQuotaExceeded],
   )
 
   const error = chat.error ? chat.error.message : null
@@ -409,6 +462,12 @@ export function GeneralPurposeAgentPanel({
           onToggleHistory={() => setHistoryOpen((o) => !o)}
           historyOpen={historyOpen}
           disabled={!historyLoaded || isLoading}
+        />
+        <AiUsageMeter
+          autofillQuota={autofillQuota}
+          agentQuota={agentQuota}
+          showAutofill={showAutofillUsage}
+          limitedMode={withoutTools}
         />
         <AgentSessionHistory
           open={historyOpen}
