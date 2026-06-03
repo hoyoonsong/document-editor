@@ -43,6 +43,7 @@ export interface Database {
           user_id: string
           ai_autofill_enabled: boolean
           ai_report_visible: boolean
+          ai_agent_enabled: boolean
           created_at: string
           updated_at: string
         }
@@ -50,6 +51,7 @@ export interface Database {
           user_id: string
           ai_autofill_enabled?: boolean
           ai_report_visible?: boolean
+          ai_agent_enabled?: boolean
         }
         Update: Partial<Database['public']['Tables']['user_feature_permissions']['Insert']>
       }
@@ -68,6 +70,7 @@ export interface Database {
           doc_body_json: Json | null
           workspace_json: Json | null
           text_sync_revision: number
+          deleted_at: string | null
         }
         Insert: {
           id?: string
@@ -295,6 +298,18 @@ export interface Database {
       create_user_document: {
         Args: { p_title?: string }
         Returns: string
+      }
+      soft_delete_document: {
+        Args: { p_document_id: string }
+        Returns: void
+      }
+      restore_document: {
+        Args: { p_document_id: string }
+        Returns: void
+      }
+      purge_expired_deleted_documents: {
+        Args: Record<string, never>
+        Returns: number
       }
     }
   }

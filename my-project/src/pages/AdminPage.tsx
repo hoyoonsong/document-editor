@@ -24,13 +24,16 @@ function permissionsForRow(row: AdminUserRow): PermissionsRow | null {
 
 function patchRowPermissions(
   row: AdminUserRow,
-  patch: Partial<Pick<PermissionsRow, 'ai_autofill_enabled' | 'ai_report_visible'>>,
+  patch: Partial<
+    Pick<PermissionsRow, 'ai_autofill_enabled' | 'ai_report_visible' | 'ai_agent_enabled'>
+  >,
 ): AdminUserRow {
   const existing = permissionsForRow(row)
   const next: PermissionsRow = {
     user_id: row.id,
     ai_autofill_enabled: existing?.ai_autofill_enabled ?? false,
     ai_report_visible: existing?.ai_report_visible ?? true,
+    ai_agent_enabled: existing?.ai_agent_enabled ?? true,
     created_at: existing?.created_at ?? new Date().toISOString(),
     updated_at: new Date().toISOString(),
     ...patch,
@@ -181,13 +184,20 @@ export function AdminPage() {
 
   const setPermission = async (
     userId: string,
-    patch: Partial<Pick<PermissionsRow, 'ai_autofill_enabled' | 'ai_report_visible'>>,
+    patch: Partial<
+      Pick<PermissionsRow, 'ai_autofill_enabled' | 'ai_report_visible' | 'ai_agent_enabled'>
+    >,
   ) => {
     if (!superadmin) {
       setMsg('Only superadmin can change feature permissions')
       return
     }
-    const field = 'ai_autofill_enabled' in patch ? 'autofill' : 'report'
+    const field =
+      'ai_autofill_enabled' in patch
+        ? 'autofill'
+        : 'ai_agent_enabled' in patch
+          ? 'agent'
+          : 'report'
     const prev = rows.find((r) => r.id === userId)
     const perms = prev ? permissionsForRow(prev) : null
     if (!perms) {
@@ -235,6 +245,7 @@ export function AdminPage() {
                 <th>Plan</th>
                 <th>AI autofill</th>
                 <th>AI report</th>
+                <th>AI agent</th>
               </tr>
             </thead>
             <tbody>
@@ -295,6 +306,18 @@ export function AdminPage() {
                         disabled={!superadmin || !perms}
                         saving={savingKey === `${r.id}:report`}
                         labelOn="Visible"
+                        labelOff="Hidden"
+                      />
+                    </td>
+                    <td>
+                      <AdminToggle
+                        checked={perms?.ai_agent_enabled ?? true}
+                        onChange={(on) =>
+                          void setPermission(r.id, { ai_agent_enabled: on })
+                        }
+                        disabled={!superadmin || !perms}
+                        saving={savingKey === `${r.id}:agent`}
+                        labelOn="Shown"
                         labelOff="Hidden"
                       />
                     </td>

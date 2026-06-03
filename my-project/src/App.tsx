@@ -4,6 +4,7 @@ import { AuthProvider } from "./auth/AuthProvider";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { HomePage } from "./pages/HomePage";
 import { LanderPage } from "./pages/LanderPage";
+import { TrashPage } from "./pages/TrashPage";
 import { LoginPage } from "./pages/LoginPage";
 import { DocxEditorPage } from "./pages/DocxEditorPage";
 import { DocumentReportPage } from "./pages/DocumentReportPage";
@@ -18,6 +19,14 @@ function App() {
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/dashboard" element={<LanderPage />} />
+          <Route
+            path="/dashboard/trash"
+            element={
+              <ProtectedRoute>
+                <TrashPage />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/d/:shareCode" element={<ShareLinkPage />} />
           <Route

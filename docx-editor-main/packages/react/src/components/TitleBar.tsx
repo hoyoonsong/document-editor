@@ -8,7 +8,7 @@
  * - TitleBarRight: right-aligned actions slot
  */
 
-import React, { useCallback, Children, isValidElement } from 'react';
+import React, { useCallback, useEffect, useRef, Children, isValidElement } from 'react';
 import type { ReactNode } from 'react';
 import { FileDownloadSubmenu, MenuDropdown } from './ui/MenuDropdown';
 import type { MenuEntry } from './ui/MenuDropdown';
@@ -56,18 +56,38 @@ export function Logo({ children }: LogoProps) {
 export interface DocumentNameProps {
   value: string;
   onChange?: (value: string) => void;
+  /** Called when the user presses Enter (Google Docs–style: commit name, leave the field). */
+  onEnter?: () => void;
   placeholder?: string;
   editable?: boolean;
+  /** Focus and select all text on mount (e.g. right after creating a document). */
+  autoFocus?: boolean;
 }
 
 function stripExtension(name: string): string {
   return name.replace(/\.docx$/i, '');
 }
 
-export function DocumentName({ value, onChange, placeholder, editable = true }: DocumentNameProps) {
+export function DocumentName({
+  value,
+  onChange,
+  onEnter,
+  placeholder,
+  editable = true,
+  autoFocus = false,
+}: DocumentNameProps) {
   const { t } = useTranslation();
+  const inputRef = useRef<HTMLInputElement>(null);
   const resolvedPlaceholder = placeholder ?? t('titleBar.untitled');
   const displayName = stripExtension(value) ?? '';
+
+  useEffect(() => {
+    if (!autoFocus || !editable) return;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, [autoFocus, editable]);
 
   if (!editable) {
     return (
@@ -78,11 +98,19 @@ export function DocumentName({ value, onChange, placeholder, editable = true }: 
   }
   return (
     <input
+      ref={inputRef}
       type="text"
       value={displayName}
       onChange={(e) => {
         const raw = e.target.value;
         onChange?.(raw.endsWith('.docx') ? raw : raw + '.docx');
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          (e.target as HTMLInputElement).blur();
+          onEnter?.();
+        }
       }}
       placeholder={resolvedPlaceholder}
       className="text-base font-normal text-slate-800 bg-transparent border-0 outline-none px-2 py-0 rounded hover:bg-slate-50 focus:bg-white focus:ring-1 focus:ring-slate-300 min-w-[100px] max-w-[300px] truncate leading-tight"

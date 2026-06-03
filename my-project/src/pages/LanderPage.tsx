@@ -1,6 +1,13 @@
 /* eslint-disable react-hooks/set-state-in-effect -- sync list when auth resolves */
 import { Link, useNavigate } from "react-router-dom";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ConfirmModal } from "../components/ConfirmModal";
+import { CreateDocumentNameModal } from "../components/CreateDocumentNameModal";
+import {
+  createDocumentWithTitle,
+  softDeleteDocument,
+  uploadDocumentDocx,
+} from "../lib/documents";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -8,8 +15,13 @@ type DocRow = {
   id: string;
   title: string;
   updated_at: string;
+  deleted_at?: string | null;
   shared?: boolean;
 };
+
+function titleFromFilename(name: string): string {
+  return name.replace(/\.docx$/i, "").trim() || "Untitled document";
+}
 
 function firstNameFromProfile(
   profile: ReturnType<typeof useAuth>["profile"],
@@ -67,102 +79,158 @@ function greetingForNow(): GreetingCopy {
 export function LanderPage() {
   const navigate = useNavigate();
   const { user, profile, loading, signOut } = useAuth();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [docs, setDocs] = useState<DocRow[]>([]);
   const [sharedDocs, setSharedDocs] = useState<DocRow[]>([]);
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [checkoutErr, setCheckoutErr] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [nameModalOpen, setNameModalOpen] = useState(false);
+  const [nameModalTitle, setNameModalTitle] = useState("Untitled document");
+  const [pendingUpload, setPendingUpload] = useState<ArrayBuffer | null>(null);
+  const [nameModalBusy, setNameModalBusy] = useState(false);
+  const [nameModalErr, setNameModalErr] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DocRow | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
-  useEffect(() => {
+  const reloadDocs = useCallback(async () => {
     if (!user?.id) {
       setDocs([]);
       setSharedDocs([]);
       return;
     }
-    let cancelled = false;
-    void (async () => {
-      const [ownedRes, sharedRes] = await Promise.all([
-        supabase
-          .from("documents")
-          .select("id,title,updated_at")
-          .eq("owner_id", user.id)
-          .order("updated_at", { ascending: false })
-          .limit(24),
-        supabase
-          .from("document_members")
-          .select("documents(id,title,updated_at,owner_id)")
-          .eq("user_id", user.id),
-      ]);
-      if (cancelled) return;
-      if (ownedRes.data) setDocs(ownedRes.data as DocRow[]);
-      const shared: DocRow[] = [];
-      for (const row of sharedRes.data ?? []) {
-        const raw = row.documents;
-        const doc = (Array.isArray(raw) ? raw[0] : raw) as
-          | { id: string; title: string; updated_at: string; owner_id: string }
-          | null
-          | undefined;
-        if (!doc || doc.owner_id === user.id) continue;
-        shared.push({
-          id: doc.id,
-          title: doc.title,
-          updated_at: doc.updated_at,
-          shared: true,
-        });
-      }
-      shared.sort(
-        (a, b) =>
-          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
-      );
-      setSharedDocs(shared.slice(0, 24));
-    })();
-    return () => {
-      cancelled = true;
-    };
+    const [ownedRes, sharedRes] = await Promise.all([
+      supabase
+        .from("documents")
+        .select("id,title,updated_at,deleted_at")
+        .eq("owner_id", user.id)
+        .is("deleted_at", null)
+        .order("updated_at", { ascending: false })
+        .limit(24),
+      supabase
+        .from("document_members")
+        .select("documents(id,title,updated_at,owner_id)")
+        .eq("user_id", user.id),
+    ]);
+
+    if (ownedRes.data) setDocs(ownedRes.data as DocRow[]);
+    const shared: DocRow[] = [];
+    for (const row of sharedRes.data ?? []) {
+      const raw = row.documents;
+      const doc = (Array.isArray(raw) ? raw[0] : raw) as
+        | { id: string; title: string; updated_at: string; owner_id: string }
+        | null
+        | undefined;
+      if (!doc || doc.owner_id === user.id) continue;
+      shared.push({
+        id: doc.id,
+        title: doc.title,
+        updated_at: doc.updated_at,
+        shared: true,
+      });
+    }
+    shared.sort(
+      (a, b) =>
+        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+    );
+    setSharedDocs(shared.slice(0, 24));
   }, [user?.id]);
+
+  useEffect(() => {
+    void reloadDocs();
+  }, [reloadDocs]);
+
+  const openDocument = useCallback(
+    (id: string, focusTitle = false) => {
+      const q = focusTitle ? "?focusTitle=1" : "";
+      navigate(`/document/${id}${q}`);
+    },
+    [navigate],
+  );
 
   const createBlank = useCallback(async () => {
     if (!user?.id) return;
     setCreateErr(null);
     setCreating(true);
-
-    const title = "Untitled document";
-    const { data: rpcId, error: rpcErr } = await supabase.rpc(
-      "create_user_document",
-      { p_title: title },
+    const { id, error } = await createDocumentWithTitle(
+      "Untitled document",
+      user.id,
     );
-
-    if (!rpcErr && rpcId) {
-      setCreating(false);
-      navigate(`/document/${rpcId}`);
-      return;
-    }
-
-    const { data, error } = await supabase
-      .from("documents")
-      .insert({
-        owner_id: user.id,
-        title,
-      })
-      .select("id")
-      .single();
     setCreating(false);
-    if (error) {
-      const hint =
-        rpcErr?.message?.includes("create_user_document") ||
-        error.message.includes("row-level security")
-          ? " Database setup is missing document create permissions — run Supabase migrations (create_user_document + documents_insert policy)."
-          : "";
-      setCreateErr(`${error.message}${hint}`);
+    if (error || !id) {
+      setCreateErr(error ?? "Could not create document. Try again.");
       return;
     }
-    if (!data?.id) {
-      setCreateErr("Could not create document. Try again.");
+    openDocument(id, true);
+  }, [user, openDocument]);
+
+  const startImport = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const onFilePicked = useCallback(async (file: File) => {
+    try {
+      const buffer = await file.arrayBuffer();
+      setPendingUpload(buffer);
+      setNameModalTitle(titleFromFilename(file.name));
+      setNameModalErr(null);
+      setNameModalOpen(true);
+    } catch {
+      setCreateErr("Could not read that file.");
+    }
+  }, []);
+
+  const cancelNameModal = useCallback(() => {
+    if (nameModalBusy) return;
+    setNameModalOpen(false);
+    setPendingUpload(null);
+    setNameModalErr(null);
+  }, [nameModalBusy]);
+
+  const confirmNameModal = useCallback(
+    async (title: string) => {
+      if (!user?.id) return;
+      setNameModalBusy(true);
+      setNameModalErr(null);
+
+      const { id, error } = await createDocumentWithTitle(title, user.id);
+      if (error || !id) {
+        setNameModalBusy(false);
+        setNameModalErr(error ?? "Could not create document.");
+        return;
+      }
+
+      if (pendingUpload) {
+        const up = await uploadDocumentDocx(user.id, id, pendingUpload);
+        if (!up.ok) {
+          setNameModalBusy(false);
+          setNameModalErr(up.error ?? "Upload failed.");
+          return;
+        }
+      }
+
+      setNameModalOpen(false);
+      setPendingUpload(null);
+      setNameModalBusy(false);
+      openDocument(id, !pendingUpload);
+    },
+    [user?.id, pendingUpload, openDocument],
+  );
+
+  const confirmMoveToTrash = useCallback(async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setCreateErr(null);
+    const { ok, error } = await softDeleteDocument(deleteTarget.id);
+    setDeleteBusy(false);
+    if (!ok) {
+      setCreateErr(error ?? "Could not delete document.");
       return;
     }
-    navigate(`/document/${data.id}`);
-  }, [user, navigate]);
+    setDeleteTarget(null);
+    await reloadDocs();
+  }, [deleteTarget, reloadDocs]);
 
   const openCheckout = useCallback(async () => {
     setCheckoutErr(null);
@@ -198,6 +266,46 @@ export function LanderPage() {
 
   return (
     <div className="lander">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        className="docs-sr-only"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void onFilePicked(f);
+        }}
+      />
+
+      <CreateDocumentNameModal
+        open={nameModalOpen}
+        initialTitle={nameModalTitle}
+        busy={nameModalBusy}
+        error={nameModalErr}
+        onCancel={cancelNameModal}
+        onConfirm={(title) => void confirmNameModal(title)}
+      />
+
+      <ConfirmModal
+        open={deleteTarget !== null}
+        title="Move to trash?"
+        message={
+          <>
+            <strong>{deleteTarget?.title}</strong> will move to trash. You can
+            restore it within 30 days.
+          </>
+        }
+        confirmLabel="Move to trash"
+        cancelLabel="Cancel"
+        busy={deleteBusy}
+        variant="danger"
+        onCancel={() => {
+          if (!deleteBusy) setDeleteTarget(null);
+        }}
+        onConfirm={() => void confirmMoveToTrash()}
+      />
+
       <header className="lander-topbar">
         <Link to="/" className="lander-brand">
           <img
@@ -274,6 +382,16 @@ export function LanderPage() {
               </span>
               <span>{creating ? "Creating..." : "New blank document"}</span>
             </button>
+            {user?.id ? (
+              <button
+                type="button"
+                className="lander-btn lander-btn--ghost lander-import-btn"
+                onClick={startImport}
+                disabled={creating || nameModalBusy}
+              >
+                Import .docx
+              </button>
+            ) : null}
             {!user?.id ? (
               <Link className="lander-hero__signin" to="/login">
                 Sign in to create and sync documents
@@ -288,19 +406,24 @@ export function LanderPage() {
       <section className="lander-section">
         <div className="lander-section__head lander-section__head--with-search">
           <h2>Recent documents</h2>
-          {user?.id && docs.length > 0 ? (
-            <label className="lander-search">
-              <span className="lander-search__icon" aria-hidden>
-                ⌕
-              </span>
-              <span className="docs-sr-only">Search recent documents</span>
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search documents"
-              />
-            </label>
+          {user?.id ? (
+            <div className="lander-doc-tools">
+              <label className="lander-search">
+                <span className="lander-search__icon" aria-hidden>
+                  ⌕
+                </span>
+                <span className="docs-sr-only">Search recent documents</span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="Search documents"
+                />
+              </label>
+              <Link className="lander-trash-link" to="/dashboard/trash">
+                Trash
+              </Link>
+            </div>
           ) : null}
         </div>
         {!user?.id ? (
@@ -309,7 +432,7 @@ export function LanderPage() {
           </p>
         ) : docs.length === 0 ? (
           <p className="lander-empty">
-            No documents yet — create a blank one above.
+            No documents yet — create a blank one or import a .docx above.
           </p>
         ) : filteredDocs.length === 0 ? (
           <p className="lander-empty">
@@ -318,7 +441,7 @@ export function LanderPage() {
         ) : (
           <ul className="lander-doc-grid">
             {filteredDocs.map((d) => (
-              <li key={d.id}>
+              <li key={d.id} className="lander-doc-grid__item">
                 <Link className="lander-doc-card" to={`/document/${d.id}`}>
                   <div className="lander-doc-card__thumb" aria-hidden />
                   <div className="lander-doc-card__meta">
@@ -328,6 +451,15 @@ export function LanderPage() {
                     </span>
                   </div>
                 </Link>
+                <button
+                  type="button"
+                  className="lander-doc-card__delete"
+                  aria-label={`Delete ${d.title}`}
+                  title="Move to trash"
+                  onClick={() => setDeleteTarget(d)}
+                >
+                  ×
+                </button>
               </li>
             ))}
           </ul>

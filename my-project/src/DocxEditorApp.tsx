@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   DocxEditor,
   type DocxEditorRef,
@@ -8,6 +8,7 @@ import {
   type Document,
   type Comment,
 } from "@eigenpal/docx-js-editor";
+import { DocumentTrashedBanner } from "./components/DocumentTrashedBanner";
 import { GeneralPurposeAgentPanel } from "./components/GeneralPurposeAgentPanel";
 import "@eigenpal/docx-js-editor/styles.css";
 import {
@@ -19,7 +20,9 @@ import { buildOutline, type OutlineItem } from "./docxOutline";
 import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useAuth } from "./auth/AuthProvider";
+import { useAiAgentAccess } from "./hooks/useAiAgentAccess";
 import { useAiReportAccess } from "./hooks/useAiReportAccess";
+import { restoreDocument } from "./lib/documents";
 import { supabase } from "./lib/supabaseClient";
 import { exportPaginatedDomToPdf } from "./lib/exportPaginatedDomToPdf";
 import { createEditTelemetryPlugin } from "./editTelemetryPlugin";
@@ -173,10 +176,24 @@ export type DocxEditorAppProps = {
 
 export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusTitleOnMount = searchParams.get("focusTitle") === "1";
   const { user } = useAuth();
   const { canView: canViewAiReport, loading: aiReportAccessLoading } =
     useAiReportAccess();
+  const { canUse: canUseAiAgent, loading: aiAgentAccessLoading } =
+    useAiAgentAccess();
   const [agentPanelOpen, setAgentPanelOpen] = useState(false);
+  const [trashedAt, setTrashedAt] = useState<string | null>(null);
+  const [restoringTrash, setRestoringTrash] = useState(false);
+  const trashedAtRef = useRef<string | null>(null);
+  trashedAtRef.current = trashedAt;
+
+  useEffect(() => {
+    if (!aiAgentAccessLoading && !canUseAiAgent) {
+      setAgentPanelOpen(false);
+    }
+  }, [aiAgentAccessLoading, canUseAiAgent]);
 
   const initialTabId = useMemo(() => newTabId(), []);
   /** Stable per mount for same-origin BroadcastChannel (cross-tab/window dedupe). */
@@ -374,7 +391,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const didPostHydratePlaintextRef = useRef(false);
 
   const runCloudCheckpoint = useCallback(async () => {
-    if (!cloudDocumentId || !user?.id) return;
+    if (!cloudDocumentId || !user?.id || trashedAtRef.current) return;
     const ref = editorRef.current;
     if (!ref) return;
     flushTelemetryPending();
@@ -886,6 +903,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     if (!user?.id) return;
 
     setCloudHydrated(false);
+    setTrashedAt(null);
     setTabBuffers({});
     setTabBodyJsons({});
     setCloudSeedDocument(null);
@@ -896,15 +914,21 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         const { data: row, error } = await supabase
           .from("documents")
           .select(
-            "id,title,owner_id,updated_at,storage_revision,text_sync_revision,doc_body_json,workspace_json",
+            "id,title,owner_id,updated_at,deleted_at,storage_revision,text_sync_revision,doc_body_json,workspace_json",
           )
           .eq("id", cloudDocumentId)
           .maybeSingle();
 
         if (cancelled) return;
+        const deletedAt = (row as { deleted_at?: string | null }).deleted_at;
         if (error || !row || row.owner_id !== user.id) {
-          navigate("/", { replace: true });
+          navigate("/dashboard", { replace: true });
           return;
+        }
+        if (deletedAt) {
+          setTrashedAt(deletedAt);
+        } else {
+          setTrashedAt(null);
         }
         storageRevisionRef.current = asRevision(row.storage_revision) ?? 0;
         serverBodyRevRef.current =
@@ -996,7 +1020,19 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    if (!cloudDocumentId || !user?.id || !cloudHydrated) return;
+    if (!focusTitleOnMount || !cloudHydrated) return;
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("focusTitle");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [focusTitleOnMount, cloudHydrated, setSearchParams]);
+
+  useEffect(() => {
+    if (!cloudDocumentId || !user?.id || !cloudHydrated || trashedAt) return;
     const t = window.setTimeout(() => {
       void (async () => {
         const { error } = await supabase
@@ -1015,19 +1051,19 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       })();
     }, 700);
     return () => clearTimeout(t);
-  }, [documentTitle, cloudDocumentId, user, cloudHydrated]);
+  }, [documentTitle, cloudDocumentId, user, cloudHydrated, trashedAt]);
 
   useEffect(() => {
-    if (!cloudHydrated || !cloudMode) return;
+    if (!cloudHydrated || !cloudMode || trashedAt) return;
     const t = window.setTimeout(() => void runCloudCheckpoint(), 90);
     return () => clearTimeout(t);
-  }, [cloudHydrated, cloudMode, runCloudCheckpoint]);
+  }, [cloudHydrated, cloudMode, trashedAt, runCloudCheckpoint]);
 
   useEffect(() => {
     const onHidden = () => {
       if (document.visibilityState !== "hidden") return;
       flushTelemetryPending();
-      if (cloudMode) {
+      if (cloudMode && !trashedAtRef.current) {
         rememberActiveTabBodyJson();
         void persistCloudWorkspace();
         void persistLocalDraft();
@@ -1036,7 +1072,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     };
     const onPageHide = () => {
       flushTelemetryPending();
-      if (cloudMode) {
+      if (cloudMode && !trashedAtRef.current) {
         rememberActiveTabBodyJson();
         void persistCloudWorkspace();
         void persistLocalDraft();
@@ -1283,6 +1319,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     (doc: Document) => {
       if (ignoreEditorChangeRef.current) {
         ignoreEditorChangeRef.current = false;
+        return;
+      }
+      if (cloudMode && trashedAtRef.current) {
+        scheduleOutlineRefresh(doc);
         return;
       }
       if (cloudMode) bodyDirtyRef.current = true;
@@ -1762,6 +1802,25 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
           <div className="docx-editor-body">
             <div className="docx-editor-column">
+              {trashedAt && cloudDocumentId ? (
+                <DocumentTrashedBanner
+                  deletedAt={trashedAt}
+                  restoring={restoringTrash}
+                  onRestore={() => {
+                    void (async () => {
+                      setRestoringTrash(true);
+                      const { ok } = await restoreDocument(cloudDocumentId);
+                      setRestoringTrash(false);
+                      if (ok) {
+                        setTrashedAt(null);
+                        navigate(`/document/${cloudDocumentId}`, {
+                          replace: true,
+                        });
+                      }
+                    })();
+                  }}
+                />
+              ) : null}
               {cloudMode && !cloudHydrated ? (
                 <div
                   className="docx-cloud-loading"
@@ -1794,6 +1853,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                   )}
                   documentName={documentTitle}
                   onDocumentNameChange={setDocumentTitle}
+                  documentNameEditable={!trashedAt}
+                  readOnly={Boolean(trashedAt)}
+                  onDocumentNameEnter={() => editorRef.current?.focus()}
+                  autoFocusDocumentName={
+                    focusTitleOnMount && cloudHydrated && !trashedAt
+                  }
                   onShortcutHelp={showShortcutHelp}
                   showOutline={false}
                   showOutlineButton={false}
@@ -1814,7 +1879,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                   onDocumentBufferLoaded={handleDocumentBufferLoaded}
                   externalPlugins={docxExternalPlugins}
                   agentPanel={
-                    user && cloudDocumentId
+                    user &&
+                    cloudDocumentId &&
+                    !trashedAt &&
+                    canUseAiAgent &&
+                    !aiAgentAccessLoading
                       ? {
                           open: agentPanelOpen,
                           onOpenChange: setAgentPanelOpen,

@@ -74,7 +74,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loadProfile = useCallback(async (user: User) => {
     const { data, error } = await supabase
       .from('profiles')
-      .select('*, user_feature_permissions(ai_autofill_enabled, ai_report_visible)')
+      .select(
+        '*, user_feature_permissions(ai_autofill_enabled, ai_report_visible, ai_agent_enabled)',
+      )
       .eq('id', user.id)
       .maybeSingle()
     if (error) {

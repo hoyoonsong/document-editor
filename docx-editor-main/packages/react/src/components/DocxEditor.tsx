@@ -412,6 +412,10 @@ export interface DocxEditorProps {
   documentName?: string;
   /** Callback when document name changes */
   onDocumentNameChange?: (name: string) => void;
+  /** Called when the user presses Enter in the document name field */
+  onDocumentNameEnter?: () => void;
+  /** Focus the document name field on mount (e.g. new document) */
+  autoFocusDocumentName?: boolean;
   /** Whether the document name is editable (default: true) */
   documentNameEditable?: boolean;
   /** Custom right-side actions for the title bar */
@@ -1338,6 +1342,8 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     renderLogo,
     documentName,
     onDocumentNameChange,
+    onDocumentNameEnter,
+    autoFocusDocumentName = false,
     documentNameEditable = true,
     renderTitleBarRight,
     onShortcutHelp,
@@ -5106,6 +5112,8 @@ body { background: white; }
                           <EditorToolbar.DocumentName
                             value={documentName}
                             onChange={onDocumentNameChange}
+                            onEnter={onDocumentNameEnter}
+                            autoFocus={autoFocusDocumentName}
                             editable={documentNameEditable}
                           />
                         )}

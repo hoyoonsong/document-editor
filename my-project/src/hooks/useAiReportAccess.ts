@@ -20,7 +20,7 @@ export function useAiReportAccess(): { canView: boolean; loading: boolean } {
     void (async () => {
       const { data, error } = await supabase
         .from('user_feature_permissions')
-        .select('ai_autofill_enabled, ai_report_visible')
+        .select('ai_autofill_enabled, ai_report_visible, ai_agent_enabled')
         .eq('user_id', user.id)
         .maybeSingle()
       if (cancelled) return
