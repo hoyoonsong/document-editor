@@ -1,11 +1,14 @@
 import { Link, useParams } from "react-router-dom";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { ReportDocumentBody } from "../components/ReportDocumentBody";
 import { ReportPasteSources } from "../components/ReportPasteSources";
 import { DocumentTabsSidebar, type DocTab } from "../components/DocumentTabsSidebar";
 import { buildOutline } from "../docxOutline";
-import { documentFromSyncedBodyJson } from "../documentBodySync";
+import {
+  documentFromSyncedBodyJson,
+  emptySyncedTabBodyJson,
+} from "../documentBodySync";
 import type { Json } from "../types/database";
 
 type FlaggedRow = {
@@ -18,6 +21,7 @@ type FlaggedRow = {
 
 type ReportWorkspace = {
   tabs: DocTab[];
+  activeId: string;
   tabBodies: Record<string, Json | null>;
 };
 
@@ -39,7 +43,11 @@ function parseReportWorkspace(json: Json | null): ReportWorkspace | null {
     o.tabBodies && typeof o.tabBodies === "object" && !Array.isArray(o.tabBodies)
       ? (o.tabBodies as Record<string, Json | null>)
       : {};
-  return { tabs, tabBodies };
+  const activeId =
+    typeof o.activeId === "string" && tabs.some((t) => t.id === o.activeId)
+      ? o.activeId
+      : tabs[0].id;
+  return { tabs, activeId, tabBodies };
 }
 
 export function DocumentReportPage() {
@@ -52,7 +60,14 @@ export function DocumentReportPage() {
   const [reportTabBodies, setReportTabBodies] = useState<
     Record<string, Json | null>
   >({});
+  /** Active tab in editor workspace (`doc_body_json` matches this tab when single-tab). */
+  const [workspaceActiveTabId, setWorkspaceActiveTabId] = useState<string | null>(
+    null,
+  );
   const [activeReportTabId, setActiveReportTabId] = useState<string | null>(
+    null,
+  );
+  const reportReloadDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
   const [docPlaintextLegacy, setDocPlaintextLegacy] = useState<string | null>(
@@ -61,7 +76,20 @@ export function DocumentReportPage() {
   const [textSyncRevision, setTextSyncRevision] = useState<number | null>(null);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
 
-  const loadReport = useCallback(async () => {
+  const loadFlaggedEvents = useCallback(async () => {
+    if (!documentId) return;
+    const { data: events } = await supabase
+      .from("document_flagged_events")
+      .select("id,kind,created_at,payload,source_page_url")
+      .eq("document_id", documentId)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    const list = events ?? [];
+    setRecentFlagged(list);
+    setFlaggedTotal(list.length);
+  }, [documentId]);
+
+  const loadDocumentSnapshot = useCallback(async () => {
     if (!documentId) return;
     const { data: doc } = await supabase
       .from("documents")
@@ -79,6 +107,7 @@ export function DocumentReportPage() {
     const tabs = workspace?.tabs ?? [];
     setReportTabs(tabs);
     setReportTabBodies(workspace?.tabBodies ?? {});
+    setWorkspaceActiveTabId(workspace?.activeId ?? tabs[0]?.id ?? null);
     setActiveReportTabId((prev) =>
       prev && tabs.some((tab) => tab.id === prev) ? prev : (tabs[0]?.id ?? null),
     );
@@ -92,18 +121,21 @@ export function DocumentReportPage() {
           ? Number(doc.text_sync_revision)
           : null,
     );
-
-    const { data: events } = await supabase
-      .from("document_flagged_events")
-      .select("id,kind,created_at,payload,source_page_url")
-      .eq("document_id", documentId)
-      .order("created_at", { ascending: false })
-      .limit(500);
-
-    const list = events ?? [];
-    setRecentFlagged(list);
-    setFlaggedTotal(list.length);
   }, [documentId]);
+
+  const loadReport = useCallback(async () => {
+    await Promise.all([loadDocumentSnapshot(), loadFlaggedEvents()]);
+  }, [loadDocumentSnapshot, loadFlaggedEvents]);
+
+  const scheduleDocumentSnapshotReload = useCallback(() => {
+    if (reportReloadDebounceRef.current) {
+      clearTimeout(reportReloadDebounceRef.current);
+    }
+    reportReloadDebounceRef.current = setTimeout(() => {
+      reportReloadDebounceRef.current = null;
+      void loadDocumentSnapshot();
+    }, 500);
+  }, [loadDocumentSnapshot]);
 
   useEffect(() => {
     if (!documentId) return;
@@ -130,7 +162,7 @@ export function DocumentReportPage() {
           filter: `id=eq.${documentId}`,
         },
         () => {
-          void loadReport();
+          scheduleDocumentSnapshotReload();
         },
       )
       .on(
@@ -142,7 +174,7 @@ export function DocumentReportPage() {
           filter: `document_id=eq.${documentId}`,
         },
         () => {
-          void loadReport();
+          void loadFlaggedEvents();
         },
       )
       .subscribe((status) => {
@@ -150,9 +182,12 @@ export function DocumentReportPage() {
           console.warn("report documents realtime error");
       });
     return () => {
+      if (reportReloadDebounceRef.current) {
+        clearTimeout(reportReloadDebounceRef.current);
+      }
       void supabase.removeChannel(ch);
     };
-  }, [documentId, loadReport]);
+  }, [documentId, loadFlaggedEvents, scheduleDocumentSnapshotReload]);
 
   const updatedLabel = useMemo(() => {
     if (!updatedAt) return "";
@@ -167,6 +202,12 @@ export function DocumentReportPage() {
     if (reportTabs.length > 0 && activeReportTabId) {
       const tabBody = reportTabBodies[activeReportTabId];
       if (tabBody != null) return tabBody;
+      // Editor (origin/main) stores single-tab bodies only in doc_body_json.
+      const primaryTabId = workspaceActiveTabId ?? reportTabs[0]?.id;
+      const usesDocBodyJson =
+        reportTabs.length === 1 || activeReportTabId === primaryTabId;
+      if (usesDocBodyJson && docBodyJson != null) return docBodyJson;
+      return emptySyncedTabBodyJson();
     }
     if (docBodyJson != null) return docBodyJson;
     if (docPlaintextLegacy && docPlaintextLegacy.trim()) {
@@ -182,7 +223,8 @@ export function DocumentReportPage() {
     docBodyJson,
     docPlaintextLegacy,
     reportTabBodies,
-    reportTabs.length,
+    reportTabs,
+    workspaceActiveTabId,
   ]);
 
   const reportTabsForSidebar = useMemo<DocTab[]>(() => {

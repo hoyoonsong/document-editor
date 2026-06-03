@@ -257,6 +257,14 @@ export function ReportDocumentBody({ docBodyJson, recentFlagged }: Props) {
       }))
     }
     if (!flat.trim() && paragraphs.length === 0) {
+      if (docBodyJson != null) {
+        return {
+          paragraphs: [] as ReportParagraph[],
+          pasteRanges: [] as ReturnType<typeof pasteRangesFromSegments>,
+          pageMetrics,
+          emptyReason: null as string | null,
+        }
+      }
       return {
         paragraphs: [] as ReportParagraph[],
         pasteRanges: [] as ReturnType<typeof pasteRangesFromSegments>,
@@ -279,6 +287,25 @@ export function ReportDocumentBody({ docBodyJson, recentFlagged }: Props) {
 
   if (emptyReason) {
     return <p className="lander-empty">{emptyReason}</p>
+  }
+
+  if (paragraphs.length === 0) {
+    const pageStyle: CSSProperties = {
+      width: `${pageMetrics.widthPx}px`,
+      minHeight: `${pageMetrics.minHeightPx}px`,
+      paddingTop: `${pageMetrics.marginTopPx}px`,
+      paddingRight: `${pageMetrics.marginRightPx}px`,
+      paddingBottom: `${pageMetrics.marginBottomPx}px`,
+      paddingLeft: `${pageMetrics.marginLeftPx}px`,
+    }
+    return (
+      <div
+        className="report-doc-page report-doc-page--blank"
+        style={pageStyle}
+        role="article"
+        aria-label="Empty document tab"
+      />
+    )
   }
 
   const pageStyle: CSSProperties = {

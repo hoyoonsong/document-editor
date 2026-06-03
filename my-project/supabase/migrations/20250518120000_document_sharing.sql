@@ -402,6 +402,13 @@ CREATE POLICY documents_read ON public.documents
   FOR SELECT TO authenticated
   USING (public.document_can_read(id));
 
+DROP POLICY IF EXISTS documents_owner_insert ON public.documents;
+DROP POLICY IF EXISTS documents_insert ON public.documents;
+
+CREATE POLICY documents_insert ON public.documents
+  FOR INSERT TO authenticated
+  WITH CHECK (owner_id = auth.uid());
+
 CREATE POLICY documents_update ON public.documents
   FOR UPDATE TO authenticated
   USING (public.document_can_edit(id))

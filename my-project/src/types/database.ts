@@ -251,6 +251,10 @@ export interface Database {
         Args: { p_share_code: string }
         Returns: string
       }
+      create_user_document: {
+        Args: { p_title?: string }
+        Returns: string
+      }
     }
   }
 }

@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/set-state-in-effect -- sync list when auth resolves */
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../auth/AuthProvider";
@@ -65,10 +65,12 @@ function greetingForNow(): GreetingCopy {
 }
 
 export function LanderPage() {
+  const navigate = useNavigate();
   const { user, profile, loading, signOut } = useAuth();
   const [docs, setDocs] = useState<DocRow[]>([]);
   const [sharedDocs, setSharedDocs] = useState<DocRow[]>([]);
   const [creating, setCreating] = useState(false);
+  const [createErr, setCreateErr] = useState<string | null>(null);
   const [checkoutErr, setCheckoutErr] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -122,19 +124,45 @@ export function LanderPage() {
 
   const createBlank = useCallback(async () => {
     if (!user?.id) return;
+    setCreateErr(null);
     setCreating(true);
+
+    const title = "Untitled document";
+    const { data: rpcId, error: rpcErr } = await supabase.rpc(
+      "create_user_document",
+      { p_title: title },
+    );
+
+    if (!rpcErr && rpcId) {
+      setCreating(false);
+      navigate(`/document/${rpcId}`);
+      return;
+    }
+
     const { data, error } = await supabase
       .from("documents")
       .insert({
         owner_id: user.id,
-        title: "Untitled document",
+        title,
       })
       .select("id")
       .single();
     setCreating(false);
-    if (error || !data) return;
-    window.location.href = `/document/${data.id}`;
-  }, [user]);
+    if (error) {
+      const hint =
+        rpcErr?.message?.includes("create_user_document") ||
+        error.message.includes("row-level security")
+          ? " Database setup is missing document create permissions — run Supabase migrations (create_user_document + documents_insert policy)."
+          : "";
+      setCreateErr(`${error.message}${hint}`);
+      return;
+    }
+    if (!data?.id) {
+      setCreateErr("Could not create document. Try again.");
+      return;
+    }
+    navigate(`/document/${data.id}`);
+  }, [user, navigate]);
 
   const openCheckout = useCallback(async () => {
     setCheckoutErr(null);
@@ -252,6 +280,7 @@ export function LanderPage() {
               </Link>
             ) : null}
           </div>
+          {createErr ? <p className="lander-error">{createErr}</p> : null}
           {checkoutErr ? <p className="lander-error">{checkoutErr}</p> : null}
         </div>
       </section>

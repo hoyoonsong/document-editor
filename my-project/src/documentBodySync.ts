@@ -806,6 +806,12 @@ export function documentFromSyncedBodyJson(
 }
 
 /** Deep-clone document body for JSONB sync; omit redundant `sections` (rebuilt on load). */
+/** Minimal synced body for an empty editor tab (AI report / workspace). */
+export function emptySyncedTabBodyJson(): Json {
+  const snap = snapshotDocumentBodyJson(createEmptyDocument());
+  return (snap ?? { content: [] }) as Json;
+}
+
 export function snapshotDocumentBodyJson(
   doc: Document | null,
 ): Record<string, unknown> | null {

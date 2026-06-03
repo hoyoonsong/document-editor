@@ -155,7 +155,7 @@ export async function resolveDocumentAccessRole(
   ownerId: string,
   linkAccess: LinkAccess,
 ): Promise<DocumentAccessRole> {
-  if (ownerId === userId) return "owner";
+  if (String(ownerId) === String(userId)) return "owner";
 
   const { data: member } = await supabase
     .from("document_members")
