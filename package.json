@@ -7,5 +7,8 @@
     "build": "npm run build --prefix my-project",
     "lint": "npm run lint --prefix my-project",
     "preview": "npm run preview --prefix my-project"
+  },
+  "dependencies": {
+    "openai": "^6.41.0"
   }
 }

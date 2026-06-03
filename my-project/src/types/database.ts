@@ -14,7 +14,7 @@ export interface Database {
           id: string
           email: string | null
           full_name: string | null
-          role: 'user' | 'admin'
+          role: 'user' | 'admin' | 'superadmin'
           subscription_tier: 'free' | 'premium' | 'enterprise'
           stripe_customer_id: string | null
           stripe_subscription_id: string | null
@@ -28,7 +28,7 @@ export interface Database {
           id: string
           email?: string | null
           full_name?: string | null
-          role?: 'user' | 'admin'
+          role?: 'user' | 'admin' | 'superadmin'
           subscription_tier?: 'free' | 'premium' | 'enterprise'
           stripe_customer_id?: string | null
           stripe_subscription_id?: string | null
@@ -37,6 +37,21 @@ export interface Database {
           style_corpus_updated_at?: string | null
         }
         Update: Partial<Database['public']['Tables']['profiles']['Insert']>
+      }
+      user_feature_permissions: {
+        Row: {
+          user_id: string
+          ai_autofill_enabled: boolean
+          ai_report_visible: boolean
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          user_id: string
+          ai_autofill_enabled?: boolean
+          ai_report_visible?: boolean
+        }
+        Update: Partial<Database['public']['Tables']['user_feature_permissions']['Insert']>
       }
       documents: {
         Row: {
@@ -106,6 +121,32 @@ export interface Database {
         }
         Update: Partial<
           Database['public']['Tables']['document_flagged_events']['Insert']
+        >
+      }
+      document_agent_messages: {
+        Row: {
+          id: string
+          document_id: string
+          user_id: string
+          session_id: string
+          role: 'user' | 'assistant'
+          content: string
+          tool_calls: Json | null
+          model: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          document_id: string
+          user_id: string
+          session_id: string
+          role: 'user' | 'assistant'
+          content?: string
+          tool_calls?: Json | null
+          model?: string | null
+        }
+        Update: Partial<
+          Database['public']['Tables']['document_agent_messages']['Insert']
         >
       }
       edit_operations: {

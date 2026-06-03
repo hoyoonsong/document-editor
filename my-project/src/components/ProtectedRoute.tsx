@@ -1,5 +1,6 @@
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/AuthProvider'
+import { isPlatformAdmin } from '../lib/platformAdmin'
 
 type Props = {
   children: React.ReactNode
@@ -22,7 +23,7 @@ export function ProtectedRoute({ children, adminOnly }: Props) {
     return <Navigate to="/login" state={{ from: location }} replace />
   }
 
-  if (adminOnly && profile?.role !== 'admin') {
+  if (adminOnly && !isPlatformAdmin(profile?.role)) {
     return <Navigate to="/" replace />
   }
 

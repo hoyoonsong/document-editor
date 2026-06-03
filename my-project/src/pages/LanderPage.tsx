@@ -232,7 +232,7 @@ export function LanderPage() {
               >
                 Integrations
               </Link>
-              {profile?.role === "admin" ? (
+              {profile?.role === "admin" || profile?.role === "superadmin" ? (
                 <Link className="lander-btn lander-btn--ghost" to="/admin">
                   Admin
                 </Link>

@@ -8,6 +8,7 @@ import {
   type Document,
   type Comment,
 } from "@eigenpal/docx-js-editor";
+import { GeneralPurposeAgentPanel } from "./components/GeneralPurposeAgentPanel";
 import "@eigenpal/docx-js-editor/styles.css";
 import {
   DocumentTabsSidebar,
@@ -18,6 +19,7 @@ import { buildOutline, type OutlineItem } from "./docxOutline";
 import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useAuth } from "./auth/AuthProvider";
+import { useAiReportAccess } from "./hooks/useAiReportAccess";
 import { supabase } from "./lib/supabaseClient";
 import { exportPaginatedDomToPdf } from "./lib/exportPaginatedDomToPdf";
 import { createEditTelemetryPlugin } from "./editTelemetryPlugin";
@@ -172,6 +174,9 @@ export type DocxEditorAppProps = {
 export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { canView: canViewAiReport, loading: aiReportAccessLoading } =
+    useAiReportAccess();
+  const [agentPanelOpen, setAgentPanelOpen] = useState(false);
 
   const initialTabId = useMemo(() => newTabId(), []);
   /** Stable per mount for same-origin BroadcastChannel (cross-tab/window dedupe). */
@@ -1719,7 +1724,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       <div className="docs-body docs-body--docx">
         <div className="docx-workspace docx-workspace--integrated">
           <div className="docx-app-toolbar docx-app-toolbar--full">
-            {cloudDocumentId ? (
+            {cloudDocumentId && !aiReportAccessLoading && canViewAiReport ? (
               <Link
                 to={`/document/${cloudDocumentId}/report`}
                 className="docx-toolbar-link"
@@ -1808,6 +1813,25 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                   onSaveAsPdf={handleExportPdf}
                   onDocumentBufferLoaded={handleDocumentBufferLoaded}
                   externalPlugins={docxExternalPlugins}
+                  agentPanel={
+                    user && cloudDocumentId
+                      ? {
+                          open: agentPanelOpen,
+                          onOpenChange: setAgentPanelOpen,
+                          title: "Agent",
+                          defaultWidth: 380,
+                          minWidth: 300,
+                          maxWidth: 520,
+                          render: () => (
+                            <GeneralPurposeAgentPanel
+                              editorRef={editorRef}
+                              documentId={cloudDocumentId}
+                              userId={user.id}
+                            />
+                          ),
+                        }
+                      : undefined
+                  }
                   style={{ flex: 1, minHeight: 0, width: "100%" }}
                   editorLeftPanel={
                     tabsSidebarCollapsed ? (

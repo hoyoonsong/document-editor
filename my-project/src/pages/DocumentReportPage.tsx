@@ -1,8 +1,11 @@
-import { Link, useParams } from "react-router-dom";
+import { Link, Navigate, useParams } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { ReportDocumentBody } from "../components/ReportDocumentBody";
 import { ReportPasteSources } from "../components/ReportPasteSources";
+import { ReportAgentActivity } from "../components/ReportAgentActivity";
+import { loadDocumentAgentMessages } from "../lib/agentInteractions";
+import type { StoredAgentMessage } from "../lib/agentInteractions";
 import { DocumentTabsSidebar, type DocTab } from "../components/DocumentTabsSidebar";
 import { buildOutline } from "../docxOutline";
 import {
@@ -10,6 +13,7 @@ import {
   emptySyncedTabBodyJson,
 } from "../documentBodySync";
 import type { Json } from "../types/database";
+import { useAiReportAccess } from "../hooks/useAiReportAccess";
 
 type FlaggedRow = {
   id: string;
@@ -52,8 +56,12 @@ function parseReportWorkspace(json: Json | null): ReportWorkspace | null {
 
 export function DocumentReportPage() {
   const { documentId } = useParams<{ documentId: string }>();
-  const [flaggedTotal, setFlaggedTotal] = useState(0);
+  const { canView: canViewAiReport, loading: aiReportAccessLoading } =
+    useAiReportAccess();
+  const [pasteFlagCount, setPasteFlagCount] = useState(0);
+  const [agentTurnCount, setAgentTurnCount] = useState(0);
   const [recentFlagged, setRecentFlagged] = useState<FlaggedRow[]>([]);
+  const [agentMessages, setAgentMessages] = useState<StoredAgentMessage[]>([]);
   const [docTitle, setDocTitle] = useState("");
   const [docBodyJson, setDocBodyJson] = useState<Json | null>(null);
   const [reportTabs, setReportTabs] = useState<DocTab[]>([]);
@@ -86,7 +94,15 @@ export function DocumentReportPage() {
       .limit(500);
     const list = events ?? [];
     setRecentFlagged(list);
-    setFlaggedTotal(list.length);
+    const pasteKinds = new Set(["external_paste", "clipboard_paste"]);
+    setPasteFlagCount(list.filter((e) => pasteKinds.has(e.kind)).length);
+  }, [documentId]);
+
+  const loadAgentMessages = useCallback(async () => {
+    if (!documentId) return;
+    const rows = await loadDocumentAgentMessages(documentId);
+    setAgentMessages(rows);
+    setAgentTurnCount(rows.length);
   }, [documentId]);
 
   const loadDocumentSnapshot = useCallback(async () => {
@@ -124,8 +140,12 @@ export function DocumentReportPage() {
   }, [documentId]);
 
   const loadReport = useCallback(async () => {
-    await Promise.all([loadDocumentSnapshot(), loadFlaggedEvents()]);
-  }, [loadDocumentSnapshot, loadFlaggedEvents]);
+    await Promise.all([
+      loadDocumentSnapshot(),
+      loadFlaggedEvents(),
+      loadAgentMessages(),
+    ]);
+  }, [loadDocumentSnapshot, loadFlaggedEvents, loadAgentMessages]);
 
   const scheduleDocumentSnapshotReload = useCallback(() => {
     if (reportReloadDebounceRef.current) {
@@ -177,6 +197,18 @@ export function DocumentReportPage() {
           void loadFlaggedEvents();
         },
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "document_agent_messages",
+          filter: `document_id=eq.${documentId}`,
+        },
+        () => {
+          void loadAgentMessages();
+        },
+      )
       .subscribe((status) => {
         if (status === "CHANNEL_ERROR")
           console.warn("report documents realtime error");
@@ -187,7 +219,7 @@ export function DocumentReportPage() {
       }
       void supabase.removeChannel(ch);
     };
-  }, [documentId, loadFlaggedEvents, scheduleDocumentSnapshotReload]);
+  }, [documentId, loadFlaggedEvents, loadAgentMessages, scheduleDocumentSnapshotReload]);
 
   const updatedLabel = useMemo(() => {
     if (!updatedAt) return "";
@@ -245,6 +277,23 @@ export function DocumentReportPage() {
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, []);
 
+  if (aiReportAccessLoading) {
+    return (
+      <div className="app-loading">
+        <p>Loading…</p>
+      </div>
+    );
+  }
+
+  if (!canViewAiReport) {
+    return (
+      <Navigate
+        to={documentId ? `/document/${documentId}` : "/dashboard"}
+        replace
+      />
+    );
+  }
+
   return (
     <div className="report-page">
       <header className="report-header">
@@ -263,11 +312,20 @@ export function DocumentReportPage() {
                 : ""}
             </p>
           </div>
-          <div className="report-status-card" aria-label="External paste count">
-            <span className="report-status-card__value">{flaggedTotal}</span>
-            <span className="report-status-card__label">
-              external paste flags
-            </span>
+          <div className="report-status-row">
+            <div className="report-status-card" aria-label="External paste count">
+              <span className="report-status-card__value">{pasteFlagCount}</span>
+              <span className="report-status-card__label">
+                external paste flags
+              </span>
+            </div>
+            <div
+              className="report-status-card report-status-card--agent"
+              aria-label="Agent message count"
+            >
+              <span className="report-status-card__value">{agentTurnCount}</span>
+              <span className="report-status-card__label">agent messages</span>
+            </div>
           </div>
         </div>
       </header>
@@ -303,6 +361,7 @@ export function DocumentReportPage() {
               document.
             </p>
             <ReportPasteSources events={recentFlagged} />
+            <ReportAgentActivity messages={agentMessages} />
             <ReportDocumentBody
               docBodyJson={bodyJsonForPreview}
               recentFlagged={recentFlagged}

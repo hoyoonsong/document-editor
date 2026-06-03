@@ -13,6 +13,9 @@
     "eval:sync-payload": "node scripts/eval-sync-payload.mjs"
   },
   "dependencies": {
+    "@ai-sdk/openai": "^3.0.67",
+    "@ai-sdk/react": "^3.0.197",
+    "@eigenpal/docx-editor-agents": "file:../docx-editor-main/packages/agent-use",
     "@eigenpal/docx-js-editor": "file:../docx-editor-main/packages/react",
     "@radix-ui/react-select": "^2.2.6",
     "@supabase/supabase-js": "^2.105.4",
@@ -38,6 +41,7 @@
     "@tiptap/react": "^3.22.5",
     "@tiptap/starter-kit": "^3.22.5",
     "@vercel/analytics": "^2.0.1",
+    "ai": "^6.0.195",
     "clsx": "^2.1.0",
     "html2canvas": "^1.4.1",
     "idb-keyval": "^6.2.2",

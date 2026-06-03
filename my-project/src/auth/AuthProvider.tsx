@@ -9,9 +9,25 @@ import {
 } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabaseClient'
+import type { FeaturePermissions } from '../lib/featurePermissions'
 import type { Database } from '../types/database'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
+
+type ProfileWithPermissions = Profile & {
+  user_feature_permissions?:
+    | FeaturePermissions
+    | FeaturePermissions[]
+    | null
+}
+
+function featurePermissionsFromProfile(
+  row: ProfileWithPermissions | null,
+): FeaturePermissions | null {
+  if (!row?.user_feature_permissions) return null
+  const p = row.user_feature_permissions
+  return Array.isArray(p) ? (p[0] ?? null) : p
+}
 
 function displayNameFromUser(user: User): string | null {
   const meta = user.user_metadata as Record<string, unknown>
@@ -29,6 +45,7 @@ type AuthState = {
   session: Session | null
   user: User | null
   profile: Profile | null
+  featurePermissions: FeaturePermissions | null
   loading: boolean
   signOut: () => Promise<void>
   refreshProfile: () => Promise<void>
@@ -39,37 +56,51 @@ const AuthContext = createContext<AuthState | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
+  const [featurePermissions, setFeaturePermissions] =
+    useState<FeaturePermissions | null>(null)
   const [loading, setLoading] = useState(true)
+
+  const applyProfileRow = useCallback((row: ProfileWithPermissions | null) => {
+    if (!row) {
+      setProfile(null)
+      setFeaturePermissions(null)
+      return
+    }
+    const { user_feature_permissions: _perms, ...profileRow } = row
+    setProfile(profileRow)
+    setFeaturePermissions(featurePermissionsFromProfile(row))
+  }, [])
 
   const loadProfile = useCallback(async (user: User) => {
     const { data, error } = await supabase
       .from('profiles')
-      .select('*')
+      .select('*, user_feature_permissions(ai_autofill_enabled, ai_report_visible)')
       .eq('id', user.id)
       .maybeSingle()
     if (error) {
       console.error('profiles fetch:', error.message)
-      setProfile(null)
+      applyProfileRow(null)
       return
     }
+    const row = data as ProfileWithPermissions | null
     const authName = displayNameFromUser(user)
-    if (data && authName && data.full_name !== authName) {
+    if (row && authName && row.full_name !== authName) {
       const { error: updateErr } = await supabase
         .from('profiles')
         .update({ full_name: authName })
         .eq('id', user.id)
       if (!updateErr) {
-        setProfile({ ...data, full_name: authName })
+        applyProfileRow({ ...row, full_name: authName })
         return
       }
     }
-    setProfile(data)
-  }, [])
+    applyProfileRow(row)
+  }, [applyProfileRow])
 
   const refreshProfile = useCallback(async () => {
     const currentUser = session?.user
     if (!currentUser) {
-      setProfile(null)
+      applyProfileRow(null)
       return
     }
     await loadProfile(currentUser)
@@ -90,7 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } = supabase.auth.onAuthStateChange((_event, s) => {
       setSession(s)
       if (s?.user) void loadProfile(s.user)
-      else setProfile(null)
+      else applyProfileRow(null)
     })
 
     return () => {
@@ -101,19 +132,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     await supabase.auth.signOut()
-    setProfile(null)
-  }, [])
+    applyProfileRow(null)
+  }, [applyProfileRow])
 
   const value = useMemo<AuthState>(
     () => ({
       session,
       user: session?.user ?? null,
       profile,
+      featurePermissions,
       loading,
       signOut,
       refreshProfile,
     }),
-    [session, profile, loading, signOut, refreshProfile],
+    [session, profile, featurePermissions, loading, signOut, refreshProfile],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
