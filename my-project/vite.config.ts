@@ -21,9 +21,18 @@ const prosemirrorPeers = [
   'prosemirror-view',
 ] as const
 
+/** Peers of `file:../docx-editor-main/packages/agent-use` (Vite resolves from source paths, not my-project). */
+const agentUseRuntimeDeps = [
+  'docxtemplater',
+  'jszip',
+  'pizzip',
+  'xml-js',
+] as const
+
 const editorRuntimeAliases = Object.fromEntries(
   [
     ...prosemirrorPeers,
+    ...agentUseRuntimeDeps,
     '@radix-ui/react-select',
     'clsx',
     'sonner',
