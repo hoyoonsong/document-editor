@@ -1,0 +1,9 @@
+# Linked project: veixobfjuaddkyussrxn (document-editor)
+# Deploy: npx supabase functions deploy autofill agent-chat
+# Secrets: npx supabase secrets set GROQ_API_KEY=... OPENAI_API_KEY=...
+
+[functions.autofill]
+verify_jwt = false
+
+[functions.agent-chat]
+verify_jwt = false

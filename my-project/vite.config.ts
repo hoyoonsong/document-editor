@@ -1,9 +1,23 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+/** Resolve deps for linked `file:../docx-editor-main` packages (Vite resolves from source paths). */
+function resolveAppPackage(pkg: string): string {
+  const direct = path.join(__dirname, 'node_modules', pkg)
+  if (fs.existsSync(direct)) return direct
+  const nested = path.join(
+    __dirname,
+    'node_modules/@eigenpal/docx-editor-agents/node_modules',
+    pkg,
+  )
+  if (fs.existsSync(nested)) return nested
+  return direct
+}
 
 const reactRoot = path.resolve(__dirname, 'node_modules/react')
 const reactDomRoot = path.resolve(__dirname, 'node_modules/react-dom')
@@ -39,7 +53,7 @@ const editorRuntimeAliases = Object.fromEntries(
     'ai',
     '@ai-sdk/openai',
     '@ai-sdk/groq',
-  ].map((pkg) => [pkg, path.resolve(__dirname, 'node_modules', pkg)]),
+  ].map((pkg) => [pkg, resolveAppPackage(pkg)]),
 )
 
 // https://vite.dev/config/
@@ -62,7 +76,12 @@ export default defineConfig(async ({ command }) => {
      */
     optimizeDeps: {
       exclude: ['@eigenpal/docx-js-editor'],
-      include: ['react', 'react-dom', 'react/jsx-runtime'],
+      include: [
+        'react',
+        'react-dom',
+        'react/jsx-runtime',
+        ...agentUseRuntimeDeps,
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
