@@ -124,7 +124,7 @@ export async function persistAgentMessage(args: {
   toolCalls?: AgentToolCall[]
   model?: string
   countTowardQuota?: boolean
-}): Promise<{ ok: boolean; error?: string; id?: string }> {
+}): Promise<{ ok: boolean; error?: string; id?: string; usageError?: string }> {
   const rowId =
     args.messageId && UUID_RE.test(args.messageId) ? args.messageId : crypto.randomUUID()
 
@@ -150,15 +150,21 @@ export async function persistAgentMessage(args: {
   if (args.role === 'assistant' && args.countTowardQuota !== false) {
     const approxTokens = Math.max(
       1,
-      Math.round((args.content.length + JSON.stringify(args.toolCalls ?? []).length) / 4),
+      Math.round(
+        (args.content.length + JSON.stringify(args.toolCalls ?? []).length) / 4,
+      ),
     )
-    void supabase.from('ai_usage_events').insert({
+    const { error: usageErr } = await supabase.from('ai_usage_events').insert({
       user_id: args.userId,
       document_id: args.documentId,
       provider: 'openai',
       feature: 'agent',
       approx_tokens: approxTokens,
     })
+    if (usageErr) {
+      console.warn('[agent] usage insert:', usageErr.message)
+      return { ok: true, id: rowId, usageError: usageErr.message }
+    }
   }
 
   return { ok: true, id: rowId }

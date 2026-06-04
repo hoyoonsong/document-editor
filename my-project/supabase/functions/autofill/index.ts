@@ -1,7 +1,5 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
-import { generateText } from 'npm:ai@6'
-import { createGroq } from 'npm:@ai-sdk/groq@1'
 import { corsJson, corsOptions } from '../_shared/cors.ts'
 
 const MAX_PREFIX = 1500
@@ -75,6 +73,39 @@ function buildSamplesBlock(
     total += block.length
   }
   return parts.join('\n\n')
+}
+
+/** Direct Groq HTTP call — avoids Deno/npm AI SDK bundling issues on Edge. */
+async function groqComplete(
+  apiKey: string,
+  model: string,
+  system: string,
+  userPrompt: string,
+): Promise<string> {
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: userPrompt },
+      ],
+      max_tokens: 80,
+      temperature: 0.3,
+    }),
+  })
+  if (!res.ok) {
+    const detail = (await res.text()).slice(0, 300)
+    throw new Error(`Groq ${res.status}: ${detail}`)
+  }
+  const json = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>
+  }
+  return json.choices?.[0]?.message?.content?.trim() ?? ''
 }
 
 function buildSystemPrompt(taskPrompt: string, samplesBlock: string): string {
@@ -231,18 +262,10 @@ serve(async (req) => {
     : `Continue after this text:\n\n${prefix}`
 
   const modelId = Deno.env.get('GROQ_AUTOFILL_MODEL') ?? 'llama-3.3-70b-versatile'
-  const groq = createGroq({ apiKey: groqKey })
 
   let completionText: string
   try {
-    const result = await generateText({
-      model: groq(modelId),
-      system,
-      prompt: userPrompt,
-      maxOutputTokens: 80,
-      temperature: 0.3,
-    })
-    completionText = result.text.trim()
+    completionText = await groqComplete(groqKey, modelId, system, userPrompt)
     console.log(
       `[autofill] groq ${modelId} in≈${prefix.length + system.length} chars out=${completionText.length} chars`,
     )

@@ -16,8 +16,8 @@ import { toAgentMessages } from '@eigenpal/docx-editor-agents/ai-sdk/react'
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls } from 'ai'
 import { AgentSessionHistory } from './AgentSessionHistory'
 import { AgentSessionTabs } from './AgentSessionTabs'
-import { fetchAgentQuotaClient } from '../lib/agentClient'
 import type { AiQuota } from '../lib/aiUsageLimits'
+import { logAgentUsageEvent, refreshAgentQuotaWithRetry } from '../lib/aiQuota'
 import {
   agentMessagesToChatLog,
   appendInFlightToLog,
@@ -137,17 +137,28 @@ export function GeneralPurposeAgentPanel({
   withoutToolsRef.current = withoutTools
 
   const chatRef = useRef<{ addToolResult: (args: unknown) => Promise<void> } | null>(null)
+  const loggedUsageMessageIds = useRef<Set<string>>(new Set())
 
   const refreshAgentQuota = useCallback(async () => {
-    const { data } = await supabase.auth.getSession()
-    const token = data.session?.access_token
-    if (!token) return
-    const quota = await fetchAgentQuotaClient({
-      Authorization: `Bearer ${token}`,
-      apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-    })
-    if (quota) onAgentQuotaChange(quota)
+    await refreshAgentQuotaWithRetry(onAgentQuotaChange)
   }, [onAgentQuotaChange])
+
+  const recordAgentUsageForStep = useCallback(
+    async (messageId: string, text: string, toolCalls?: AgentMessage['toolCalls']) => {
+      if (withoutToolsRef.current) return
+      if (loggedUsageMessageIds.current.has(messageId)) return
+      loggedUsageMessageIds.current.add(messageId)
+
+      const ok = await logAgentUsageEvent({
+        userId,
+        documentId,
+        text,
+        toolCalls,
+      })
+      if (ok) await refreshAgentQuota()
+    },
+    [userId, documentId, refreshAgentQuota],
+  )
 
   useEffect(() => {
     void refreshAgentQuota()
@@ -195,6 +206,7 @@ export function GeneralPurposeAgentPanel({
               ...storedRowsToUiMessages(storedRowsRef.current),
               ...inFlight,
             ],
+            documentId,
             context: withoutToolsRef.current
               ? undefined
               : getContextRef.current(),
@@ -235,14 +247,24 @@ export function GeneralPurposeAgentPanel({
         output,
       })
     },
-    onFinish: ({ messages: finishedMessages }) => {
-      if (
-        lastAssistantMessageIsCompleteWithToolCalls({
-          messages: finishedMessages as Parameters<
-            typeof lastAssistantMessageIsCompleteWithToolCalls
-          >[0]['messages'],
-        })
-      ) {
+    onFinish: ({ message, messages: finishedMessages, isAbort, isError }) => {
+      if (isAbort || isError) return
+
+      const uiMessages = finishedMessages as Parameters<
+        typeof lastAssistantMessageIsCompleteWithToolCalls
+      >[0]['messages']
+
+      const stepParts = toAgentMessages([message], 'done')
+      const stepAssistant = stepParts.find((m) => m.role === 'assistant')
+
+      if (lastAssistantMessageIsCompleteWithToolCalls({ messages: uiMessages })) {
+        if (stepAssistant) {
+          void recordAgentUsageForStep(
+            stepAssistant.id,
+            stepAssistant.text,
+            stepAssistant.toolCalls,
+          )
+        }
         return
       }
 
@@ -271,18 +293,20 @@ export function GeneralPurposeAgentPanel({
       setConversationLog((prev) => [...prev, assistant])
       syncAllSessions(allRowsRef.current)
 
-      void persistAgentMessage({
-        messageId: assistant.id,
-        documentId,
-        userId,
-        sessionId: sessionIdRef.current,
-        role: 'assistant',
-        content: assistant.text,
-        toolCalls: toolCallsForStorage(assistant.toolCalls),
-        countTowardQuota: !withoutToolsRef.current,
-      })
-
-      void refreshAgentQuota()
+      void (async () => {
+        await persistAgentMessage({
+          messageId: assistant.id,
+          documentId,
+          userId,
+          sessionId: sessionIdRef.current,
+          role: 'assistant',
+          content: assistant.text,
+          toolCalls: toolCallsForStorage(assistant.toolCalls),
+          countTowardQuota: !withoutToolsRef.current,
+        })
+        loggedUsageMessageIds.current.add(assistant.id)
+        await refreshAgentQuota()
+      })()
 
       chat.setMessages([])
     },

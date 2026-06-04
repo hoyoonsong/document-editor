@@ -108,6 +108,7 @@ serve(async (req) => {
     messages?: unknown
     context?: Record<string, unknown>
     withoutTools?: boolean
+    documentId?: string
   }
   try {
     body = await req.json()

@@ -52,9 +52,13 @@ export type AgentChatRequestBody = {
   messages: UIMessage[]
   context?: AgentContextSnapshot
   withoutTools?: boolean
+  documentId?: string
 }
 
-export async function runAgentChatStream(body: AgentChatRequestBody, apiKey: string) {
+export async function runAgentChatStream(
+  body: AgentChatRequestBody,
+  apiKey: string,
+) {
   const modelId = process.env.OPENAI_MODEL ?? 'gpt-4o-mini'
   const openai = createOpenAI({ apiKey })
   const withoutTools = body.withoutTools === true

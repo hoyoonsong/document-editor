@@ -38,3 +38,47 @@ export async function fetchAgentQuotaRpc(): Promise<AiQuota | null> {
   if (error || !data?.[0]) return null
   return mapQuota(data[0] as QuotaRow)
 }
+
+/** One agent stream step (counts toward monthly agent units via check_agent_quota). */
+export async function logAgentUsageEvent(args: {
+  userId: string
+  documentId: string
+  text?: string
+  toolCalls?: unknown[]
+  approxTokens?: number
+}): Promise<boolean> {
+  const approx =
+    args.approxTokens ??
+    Math.max(
+      1,
+      Math.round(
+        ((args.text?.length ?? 0) + JSON.stringify(args.toolCalls ?? []).length) /
+          4,
+      ),
+    )
+
+  const { error } = await supabase.from('ai_usage_events').insert({
+    user_id: args.userId,
+    document_id: args.documentId,
+    provider: 'openai',
+    feature: 'agent',
+    approx_tokens: approx,
+  })
+  if (error) {
+    console.warn('[agent] usage insert:', error.message)
+    return false
+  }
+  return true
+}
+
+/** Re-fetch quota after inserts (RPC may lag briefly behind the insert). */
+export async function refreshAgentQuotaWithRetry(
+  onUpdate: (quota: AiQuota) => void,
+  delaysMs: number[] = [0, 400, 1200],
+): Promise<void> {
+  for (const delay of delaysMs) {
+    if (delay > 0) await new Promise((r) => setTimeout(r, delay))
+    const quota = await fetchAgentQuotaRpc()
+    if (quota) onUpdate(quota)
+  }
+}
