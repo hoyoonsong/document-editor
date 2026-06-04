@@ -2052,6 +2052,24 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     recomputeFloatingCommentBtn();
   }, [state.zoom, recomputeFloatingCommentBtn]);
 
+  // Agent panel flex resize shifts page geometry without a PM transaction.
+  // Re-sync decoration overlays (autofill ghost text) after the slide animation.
+  // Depends only on open state — not the agentPanel object (inline prop is new every render).
+  const hasAgentPanel = Boolean(agentPanel);
+  useEffect(() => {
+    if (!hasAgentPanel) return;
+    const view = pagedEditorRef.current?.getView();
+    if (!view) return;
+
+    const syncDecorations = () => {
+      view.dispatch(view.state.tr);
+    };
+
+    syncDecorations();
+    const t = window.setTimeout(syncDecorations, 260);
+    return () => window.clearTimeout(t);
+  }, [agentPanelOpen, hasAgentPanel]);
+
   // Handle selection changes from ProseMirror
   const handleSelectionChange = useCallback(
     (selectionState: SelectionState | null) => {
@@ -4750,6 +4768,7 @@ body { background: white; }
     minHeight: 0, // Allow flex item to shrink below content size
     minWidth: 0, // Allow flex item to shrink below content width on narrow viewports
     flexDirection: 'row',
+    position: 'relative',
   };
 
   // --- Unified sidebar items ---

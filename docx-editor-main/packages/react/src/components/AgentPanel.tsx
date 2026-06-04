@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { useTranslation } from '../i18n';
 import { MaterialSymbol } from './ui/Icons';
 
@@ -47,6 +47,12 @@ export interface AgentPanelProps {
    * toggles the panel — kept off by default for standalone usage.
    */
   closed?: boolean;
+  /**
+   * `flex` (default): panel shares the row with the editor and shrinks the
+   * canvas. `overlay`: panel floats over the right edge so the document
+   * layout does not reflow when opening/closing.
+   */
+  dock?: 'flex' | 'overlay';
 }
 
 const DEFAULT_WIDTH = 360;
@@ -65,6 +71,7 @@ export function AgentPanel({
   children,
   className,
   closed = false,
+  dock = 'flex',
 }: AgentPanelProps) {
   const { t } = useTranslation();
   const isControlled = controlledWidth !== undefined;
@@ -171,20 +178,39 @@ export function AgentPanel({
 
   const headerTitle = title ?? t('agentPanel.defaultTitle');
   const closeLabel = t('agentPanel.close');
+  const isOverlay = dock === 'overlay';
 
-  return (
-    <div
-      className={`ep-agent-panel${className ? ` ${className}` : ''}`}
-      style={{
-        // Closed: collapse to zero width but keep the children mounted so
-        // chat state (messages, scroll position, draft input) survives
-        // close/reopen. Transition flex/width/margin/opacity together so
-        // the toolbar reflows smoothly. Drag during a transition is OK —
-        // the listeners read the latest width from props each frame.
+  const panelStyle: CSSProperties = isOverlay
+    ? {
+        position: 'absolute',
+        right: 8,
+        top: 8,
+        bottom: 8,
+        width,
+        zIndex: 100,
+        display: 'flex',
+        flexDirection: 'column',
+        background: '#ffffff',
+        border: closed ? '1px solid transparent' : '1px solid #e3e3e3',
+        borderRadius: 16,
+        boxShadow: closed
+          ? 'none'
+          : '0 1px 2px rgba(60,64,67,0.05), 0 4px 12px rgba(60,64,67,0.08)',
+        opacity: closed ? 0 : 1,
+        pointerEvents: closed ? 'none' : 'auto',
+        boxSizing: 'border-box',
+        minWidth: minWidth,
+        overflow: 'hidden',
+        fontFamily:
+          "'Google Sans', 'Google Sans Text', system-ui, -apple-system, sans-serif",
+        transform: closed ? `translateX(calc(100% + 16px))` : 'translateX(0)',
+        transition: closeTransitioning
+          ? 'transform 220ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms ease, box-shadow 220ms ease, border-color 220ms ease'
+          : 'opacity 180ms ease, box-shadow 220ms ease, border-color 220ms ease',
+      }
+    : {
         width: closed ? 0 : width,
         flex: closed ? '0 0 0px' : `0 0 ${width}px`,
-        // White floating card on the editor's `--doc-bg` canvas, matching
-        // Google Docs' Gemini side panel.
         height: 'calc(100% - 16px)',
         margin: closed ? '8px 0 8px 0' : '8px 8px 8px 12px',
         display: 'flex',
@@ -201,11 +227,17 @@ export function AgentPanel({
         boxSizing: 'border-box',
         minWidth: closed ? 0 : minWidth,
         overflow: 'hidden',
-        fontFamily: "'Google Sans', 'Google Sans Text', system-ui, -apple-system, sans-serif",
+        fontFamily:
+          "'Google Sans', 'Google Sans Text', system-ui, -apple-system, sans-serif",
         transition: closeTransitioning
           ? 'flex-basis 220ms cubic-bezier(0.4, 0, 0.2, 1), width 220ms cubic-bezier(0.4, 0, 0.2, 1), margin 220ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms ease, box-shadow 220ms ease, border-color 220ms ease'
           : 'opacity 180ms ease, box-shadow 220ms ease, border-color 220ms ease',
-      }}
+      };
+
+  return (
+    <div
+      className={`ep-agent-panel${className ? ` ${className}` : ''}`}
+      style={panelStyle}
       aria-hidden={closed}
       data-testid="agent-panel"
       data-state={closed ? 'closed' : 'open'}

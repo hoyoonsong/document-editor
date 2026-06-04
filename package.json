@@ -9,6 +9,7 @@
     "preview": "npm run preview --prefix my-project"
   },
   "dependencies": {
+    "ai": "^6.0.195",
     "openai": "^6.41.0"
   }
 }

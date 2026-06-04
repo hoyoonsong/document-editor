@@ -6067,6 +6067,11 @@
 }
 
 /* --- Autofill (ghost text + context panel) --- */
+.docx-autofill-line {
+  display: block;
+  pointer-events: none;
+}
+
 .docx-autofill-ghost-wrap {
   display: block;
   width: 100%;
@@ -6076,16 +6081,21 @@
 }
 
 .docx-autofill-ghost {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
+  display: inline;
   color: #9aa0a6;
   opacity: 0.85;
   pointer-events: none;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+}
+
+.docx-autofill-suffix {
+  display: inline;
+  color: #000000;
+  pointer-events: none;
+}
+
+.docx-autofill-suffix-mask {
+  background: #ffffff !important;
+  box-sizing: border-box;
 }
 
 .autofill-settings-textarea,

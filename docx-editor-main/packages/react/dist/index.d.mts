@@ -287,8 +287,14 @@ interface AgentPanelProps {
      * toggles the panel — kept off by default for standalone usage.
      */
     closed?: boolean;
+    /**
+     * `flex` (default): panel shares the row with the editor and shrinks the
+     * canvas. `overlay`: panel floats over the right edge so the document
+     * layout does not reflow when opening/closing.
+     */
+    dock?: 'flex' | 'overlay';
 }
-declare function AgentPanel({ title, icon, width: controlledWidth, defaultWidth, minWidth, maxWidth, onWidthChange, onClose, children, className, closed, }: AgentPanelProps): react_jsx_runtime.JSX.Element;
+declare function AgentPanel({ title, icon, width: controlledWidth, defaultWidth, minWidth, maxWidth, onWidthChange, onClose, children, className, closed, dock, }: AgentPanelProps): react_jsx_runtime.JSX.Element;
 
 /** A single tool call the agent made — shown in the collapsible timeline. */
 interface AgentToolCall {

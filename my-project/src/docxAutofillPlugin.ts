@@ -9,6 +9,10 @@ import {
   requestAutofillCompletion,
   type AutofillQuota,
 } from './lib/autofillClient'
+import {
+  autofillInsertText,
+  getWordPrefixBefore,
+} from './lib/autofillWordGap'
 
 const DEBOUNCE_MS = 450
 const MIN_PREFIX_CHARS = 10
@@ -215,21 +219,40 @@ export function createDocxAutofillPlugin(
         const pluginState = autofillKey.getState(state)
         if (!pluginState?.suggestion) return DecorationSet.empty
 
-        const widget = Decoration.widget(
-          pluginState.from,
-          () => {
-            const wrap = document.createElement('span')
-            wrap.className = 'docx-autofill-ghost-wrap'
-            const span = document.createElement('span')
-            span.className = 'docx-autofill-ghost'
-            span.textContent = pluginState.suggestion ?? ''
-            span.setAttribute('aria-hidden', 'true')
-            wrap.appendChild(span)
-            return wrap
-          },
-          { side: 1 },
+        const from = pluginState.from
+        const $pos = state.doc.resolve(from)
+        const blockEnd = $pos.end()
+        const suffix = state.doc.textBetween(from, blockEnd, '')
+
+        const decos: Decoration[] = []
+
+        if (suffix.length > 0) {
+          decos.push(
+            Decoration.inline(from, blockEnd, {
+              class: 'docx-autofill-suffix-mask',
+              style: 'background:#ffffff;',
+            }),
+          )
+        }
+
+        decos.push(
+          Decoration.widget(
+            pluginState.from,
+            () => {
+              const wrap = document.createElement('span')
+              wrap.className = 'docx-autofill-ghost-wrap'
+              const span = document.createElement('span')
+              span.className = 'docx-autofill-ghost'
+              span.textContent = pluginState.suggestion ?? ''
+              span.setAttribute('aria-hidden', 'true')
+              wrap.appendChild(span)
+              return wrap
+            },
+            { side: 1 },
+          ),
         )
-        return DecorationSet.create(state.doc, [widget])
+
+        return DecorationSet.create(state.doc, decos)
       },
       handleKeyDown(view, event) {
         const pluginState = autofillKey.getState(view.state)
@@ -255,7 +278,24 @@ export function createDocxAutofillPlugin(
           abortInflight()
           clearDebounce()
           dispatchMeta(view, { type: 'clear' })
-          view.dispatch(view.state.tr.insertText(text, pluginState.from))
+          const $pos = view.state.doc.resolve(pluginState.from)
+          const suffixAfter = view.state.doc.textBetween(
+            pluginState.from,
+            $pos.end(),
+            '',
+          )
+          const charBefore =
+            pluginState.from > 0
+              ? view.state.doc.textBetween(pluginState.from - 1, pluginState.from, '')
+              : ''
+          const wordPrefix = getWordPrefixBefore(view.state, pluginState.from)
+          const insertText = autofillInsertText(
+            text,
+            charBefore,
+            wordPrefix,
+            suffixAfter,
+          )
+          view.dispatch(view.state.tr.insertText(insertText, pluginState.from))
           lastFetchedPrefix = ''
           return true
         }

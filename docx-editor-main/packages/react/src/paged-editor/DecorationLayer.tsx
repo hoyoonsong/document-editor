@@ -54,6 +54,7 @@ const overlayStyle: React.CSSProperties = {
   position: 'absolute',
   inset: 0,
   pointerEvents: 'none',
+  overflow: 'hidden',
   // One above SelectionOverlay (z-index: 10) so cursor name labels render above
   // the local caret. Decoration-overlay children inherit this z-index.
   zIndex: 11,
@@ -77,6 +78,30 @@ export function DecorationLayer({
   useEffect(() => {
     return syncCoordinator.onRender(() => setRenderEpoch((e) => e + 1));
   }, [syncCoordinator]);
+
+  // Re-sync decorations when the pages container or its viewport resizes (e.g.
+  // agent panel open/close) so autofill ghost text stays aligned with the doc.
+  useEffect(() => {
+    const pagesContainer = getPagesContainer();
+    if (!pagesContainer) return;
+
+    let rafId = 0;
+    const bump = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => setRenderEpoch((e) => e + 1));
+    };
+
+    const observer = new ResizeObserver(bump);
+    observer.observe(pagesContainer);
+    const viewport = pagesContainer.parentElement;
+    if (viewport) observer.observe(viewport);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactionVersion]);
 
   useEffect(() => {
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -133,57 +158,19 @@ function syncDecorations(
   // decoration position before rendering.
   const offset = ctx.getContainerOffset();
   const fragment = document.createDocumentFragment();
+  const autofillWidgets: CollectedDecoration[] = [];
 
   for (const { decoration, from, to } of decorations) {
     if (from === to) {
-      // Widget decoration (anchored at one position).
       const dom = getWidgetDOM(decoration, view);
       if (!dom) continue;
-      const coords = ctx.getCoordinatesForPosition(from);
-      if (!coords) continue;
-      const isAutofillGhost =
-        dom.classList.contains('docx-autofill-ghost-wrap') ||
-        dom.querySelector('.docx-autofill-ghost') != null;
-      if (isAutofillGhost) {
-        const ghostText =
-          dom.querySelector('.docx-autofill-ghost')?.textContent ?? dom.textContent ?? '';
-        const spanAtCursor = findSpanAtPos(pagesContainer, from);
-        const metrics = spanAtCursor
-          ? getContentMetrics(spanAtCursor, pagesContainer.getBoundingClientRect(), coords.x, zoom)
-          : {
-              firstLineMax: Math.max(80, 468 - coords.x),
-              contentLeft: coords.x,
-              contentWidth: Math.max(80, 468 - coords.x),
-            };
-        const font = spanAtCursor
-          ? fontFromSpan(spanAtCursor, zoom)
-          : `${coords.height}px sans-serif`;
-        const lines = layoutGhostLines(
-          ghostText,
-          metrics.firstLineMax,
-          metrics.contentWidth,
-          font,
-        );
-        const lineHeight = coords.height;
-        for (let i = 0; i < lines.length; i++) {
-          const lineEl = document.createElement('span');
-          lineEl.className = 'docx-autofill-ghost';
-          lineEl.textContent = lines[i];
-          lineEl.setAttribute('aria-hidden', 'true');
-          const left =
-            (i === 0 ? coords.x : metrics.contentLeft) + offset.x;
-          const top = coords.y + offset.y + i * lineHeight;
-          const maxW = i === 0 ? metrics.firstLineMax : metrics.contentWidth;
-          lineEl.style.cssText =
-            `position:absolute;left:${left}px;top:${top}px;` +
-            `max-width:${maxW}px;box-sizing:border-box;` +
-            `white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;` +
-            `color:#9aa0a6;opacity:0.85;pointer-events:none;`;
-          fragment.appendChild(lineEl);
-        }
+      if (isAutofillGhostDom(dom)) {
+        autofillWidgets.push({ decoration, from, to });
         continue;
       }
 
+      const coords = ctx.getCoordinatesForPosition(from);
+      if (!coords) continue;
       const wrapper = document.createElement('div');
       wrapper.style.cssText =
         `position:absolute;left:${coords.x + offset.x}px;top:${coords.y + offset.y}px;` +
@@ -196,6 +183,7 @@ function syncDecorations(
     // Inline / node decoration: render one rect per line-wrap.
     const attrs = getDecorationAttrs(decoration);
     if (!attrs) continue;
+    const isAutofillMask = attrs.class?.includes('docx-autofill-suffix-mask');
     const rects = ctx.getRectsForRange(from, to);
     for (const rect of rects) {
       const el = document.createElement('div');
@@ -207,13 +195,178 @@ function syncDecorations(
       }
       const baseStyle =
         `position:absolute;left:${rect.x + offset.x}px;top:${rect.y + offset.y}px;` +
-        `width:${rect.width}px;height:${rect.height}px;`;
+        `width:${rect.width}px;height:${rect.height}px;` +
+        (isAutofillMask ? 'z-index:11;' : '');
       el.style.cssText = baseStyle + (attrs.style ?? '');
       fragment.appendChild(el);
     }
   }
 
+  // Paint autofill after masks so ghost text is never clipped by suffix covers.
+  for (const { decoration, from } of autofillWidgets) {
+    const dom = getWidgetDOM(decoration, view);
+    if (!dom) continue;
+    const coords = ctx.getCoordinatesForPosition(from);
+    if (!coords) continue;
+    renderAutofillOverlay(
+      fragment,
+      view,
+      from,
+      coords,
+      dom,
+      pagesContainer,
+      offset,
+      zoom,
+      overlay,
+    );
+  }
+
   overlay.replaceChildren(fragment);
+}
+
+function isAutofillGhostDom(dom: HTMLElement): boolean {
+  return (
+    dom.classList.contains('docx-autofill-ghost-wrap') ||
+    dom.querySelector('.docx-autofill-ghost') != null
+  );
+}
+
+function renderAutofillOverlay(
+  fragment: DocumentFragment,
+  view: EditorView,
+  from: number,
+  coords: { x: number; y: number; height: number },
+  dom: HTMLElement,
+  pagesContainer: HTMLElement,
+  offset: { x: number; y: number },
+  zoom: number,
+  measureMount: HTMLElement,
+): void {
+  const ghostText =
+    dom.querySelector('.docx-autofill-ghost')?.textContent ?? dom.textContent ?? '';
+  const $pos = view.state.doc.resolve(from);
+  const suffix = view.state.doc.textBetween(from, $pos.end(), '');
+  const spanAtCursor = findSpanAtPos(pagesContainer, from);
+  const metrics = spanAtCursor
+    ? getContentMetrics(spanAtCursor, pagesContainer.getBoundingClientRect(), coords.x, zoom)
+    : {
+        firstLineMax: Math.max(80, 468 - coords.x),
+        contentLeft: coords.x,
+        contentWidth: Math.max(80, 468 - coords.x),
+      };
+  const fontInfo = spanAtCursor
+    ? fontStyleFromSpan(spanAtCursor, zoom)
+    : { font: `${coords.height}px sans-serif`, css: `font-size:${coords.height}px;font-family:sans-serif;` };
+  const lineHeight = coords.height;
+  const charBefore =
+    from > 0 ? view.state.doc.textBetween(from - 1, from, '') : '';
+  const wordPrefix = getWordPrefixBefore(view.state, from);
+
+  const measurer = createTextMeasurer(fontInfo.css, measureMount);
+  try {
+    const measure = measurer.measure;
+    const leadingGap = needsLeadingWordGap(charBefore, wordPrefix, suffix);
+    const leadingGapWidth = leadingGap ? measure(' ') : 0;
+    const firstLineMax = Math.max(40, metrics.firstLineMax - leadingGapWidth);
+
+    const flowLines: AutofillFlowLine[] =
+      suffix.length > 0
+        ? layoutGhostWithSuffix(
+            ghostText,
+            suffix,
+            firstLineMax,
+            metrics.contentWidth,
+            measure,
+          )
+        : layoutGhostLines(
+            ghostText,
+            firstLineMax,
+            metrics.contentWidth,
+            measure,
+          ).map((ghost) => ({ ghost, suffix: '' }));
+
+    for (let i = 0; i < flowLines.length; i++) {
+      appendAutofillLine(
+        fragment,
+        flowLines[i],
+        i,
+        coords,
+        metrics,
+        offset,
+        lineHeight,
+        fontInfo.css,
+        i === 0 ? leadingGapWidth : 0,
+      );
+    }
+  } finally {
+    measurer.destroy();
+  }
+}
+
+function createTextMeasurer(
+  fontCss: string,
+  mount: HTMLElement,
+): {
+  measure: (text: string) => number;
+  destroy: () => void;
+} {
+  const el = document.createElement('span');
+  el.setAttribute('aria-hidden', 'true');
+  el.style.cssText =
+    'position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre;' +
+    fontCss;
+  mount.appendChild(el);
+  return {
+    measure: (text: string) => {
+      el.textContent = text;
+      return el.getBoundingClientRect().width;
+    },
+    destroy: () => {
+      el.remove();
+    },
+  };
+}
+
+function appendAutofillLine(
+  fragment: DocumentFragment,
+  line: AutofillFlowLine,
+  lineIndex: number,
+  coords: { x: number; y: number; height: number },
+  metrics: { firstLineMax: number; contentLeft: number; contentWidth: number },
+  offset: { x: number; y: number },
+  lineHeight: number,
+  fontCss: string,
+  leadingGapWidth = 0,
+): void {
+  const left =
+    (lineIndex === 0 ? coords.x + leadingGapWidth : metrics.contentLeft) + offset.x;
+  const top = coords.y + offset.y + lineIndex * lineHeight;
+  const maxW = lineIndex === 0 ? metrics.firstLineMax : metrics.contentWidth;
+
+  const lineEl = document.createElement('div');
+  lineEl.className = 'docx-autofill-line';
+  lineEl.style.cssText =
+    `position:absolute;left:${left}px;top:${top}px;` +
+    `max-width:${maxW}px;box-sizing:border-box;` +
+    `white-space:normal;overflow:visible;pointer-events:none;z-index:12;` +
+    fontCss;
+
+  if (line.ghost) {
+    const ghostEl = document.createElement('span');
+    ghostEl.className = 'docx-autofill-ghost';
+    ghostEl.textContent = line.ghost;
+    ghostEl.style.cssText = 'color:#9aa0a6;opacity:0.85;';
+    lineEl.appendChild(ghostEl);
+  }
+  if (line.suffix) {
+    const suffixEl = document.createElement('span');
+    suffixEl.className = 'docx-autofill-suffix';
+    suffixEl.textContent = line.suffix;
+    suffixEl.style.cssText = 'color:#000000;';
+    lineEl.appendChild(suffixEl);
+  }
+
+  fragment.appendChild(lineEl);
 }
 
 // ---------------------------------------------------------------------------
@@ -328,27 +481,108 @@ function getContentMetrics(
   };
 }
 
-function fontFromSpan(spanEl: HTMLElement, zoom: number): string {
+function fontStyleFromSpan(
+  spanEl: HTMLElement,
+  zoom: number,
+): { font: string; css: string } {
   const style = getComputedStyle(spanEl);
   const sizePx = parseFloat(style.fontSize) / zoom;
-  return `${style.fontStyle} ${style.fontWeight} ${sizePx}px ${style.fontFamily}`;
+  const font = `${style.fontStyle} ${style.fontWeight} ${sizePx}px ${style.fontFamily}`;
+  const css =
+    `font-family:${style.fontFamily};` +
+    `font-size:${sizePx}px;` +
+    `font-weight:${style.fontWeight};` +
+    `font-style:${style.fontStyle};`;
+  return { font, css };
+}
+
+type AutofillFlowLine = {
+  ghost: string;
+  suffix: string;
+};
+
+function getWordPrefixBefore(state: EditorState, from: number): string {
+  const $pos = state.doc.resolve(from);
+  const textBefore = state.doc.textBetween($pos.start(), from, '');
+  const lastSpace = textBefore.lastIndexOf(' ');
+  return lastSpace >= 0 ? textBefore.slice(lastSpace + 1) : textBefore;
+}
+
+/** Visual / insert gap before ghost when continuing after a word without typing space. */
+function needsLeadingWordGap(
+  charBefore: string,
+  wordPrefix: string,
+  suffix: string,
+): boolean {
+  if (!charBefore || /\s/.test(charBefore)) return false;
+  if (suffix.length > 0 && !/\s/.test(suffix[0]) && wordPrefix.length <= 2) {
+    return false;
+  }
+  return true;
+}
+
+/** Lay out ghost suggestion + existing suffix as one flowing paragraph. */
+function layoutGhostWithSuffix(
+  ghostText: string,
+  suffixText: string,
+  firstLineMaxWidth: number,
+  fullLineWidth: number,
+  measure: (text: string) => number,
+): AutofillFlowLine[] {
+  type Token = { word: string; isGhost: boolean };
+  const tokens: Token[] = [];
+  for (const word of ghostText.trim().split(/\s+/).filter(Boolean)) {
+    tokens.push({ word, isGhost: true });
+  }
+  for (const word of suffixText.split(/\s+/).filter(Boolean)) {
+    tokens.push({ word, isGhost: false });
+  }
+  if (tokens.length === 0) return [];
+
+  const lines: AutofillFlowLine[] = [];
+  let ghost = '';
+  let suffix = '';
+  let lineWidth = 0;
+  let maxWidth = firstLineMaxWidth;
+
+  const flushLine = () => {
+    if (ghost || suffix) lines.push({ ghost, suffix });
+    ghost = '';
+    suffix = '';
+    lineWidth = 0;
+    maxWidth = fullLineWidth;
+  };
+
+  for (const { word, isGhost } of tokens) {
+    let chunk: string;
+    if (isGhost) {
+      chunk = ghost ? ` ${word}` : word;
+    } else {
+      chunk = suffix ? ` ${word}` : ghost ? ` ${word}` : word;
+    }
+    let chunkWidth = measure(chunk);
+    if ((ghost || suffix) && lineWidth + chunkWidth > maxWidth) {
+      flushLine();
+      chunk = word;
+      chunkWidth = measure(word);
+    }
+    if (isGhost) ghost += chunk;
+    else suffix += chunk;
+    lineWidth += chunkWidth;
+  }
+  flushLine();
+  return lines;
 }
 
 function layoutGhostLines(
   text: string,
   firstLineMaxWidth: number,
   fullLineWidth: number,
-  font: string,
+  measure: (text: string) => number,
 ): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
 
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return [trimmed];
-
-  ctx.font = font;
-  const measure = (s: string) => ctx.measureText(s).width;
   const words = trimmed.split(/\s+/);
   const lines: string[] = [];
   let line = '';
