@@ -96,7 +96,7 @@ The app depends on the editor packages via local `file:` paths in `my-project/pa
 
 ### Problem & Insight (3 pts)
 
-**Problem.** Generative AI is already embedded in how students and writers work, but most tools either hide that process entirely or treat documents as disposable plain text. Teachers need visibility; writers need AI that understands real document structure — paragraphs, tracked changes, comments — not a chat box pasted into Word afterward.
+**Problem.** Generative AI is causing the legacy systems of education to collapse. Many essay based humanities classes are now shifting to exams for the first time and already existing exam classes are putting more weight on exams in final grading. As a humanities student, this is a tragic loss for students down the road as essay writing is in my opinion one of the best ways to assess knowledge and develop critical thinking. The distrust between students and teachers are at an all time high, while technology companies are emphasizing that this is the best time for education technology and are calling on schools to embed these new emerging technologies. This tool meets the best of both worlds where Teachers are given the transparency they need and writers utilize AI to streamline their processes.
 
 **Motivation.** The product tagline — *"Programmers have Cursor. Writers have Jocument."* — reflects the insight that writing deserves the same kind of in-context AI assistance developers get from agentic coding tools, without sacrificing document fidelity or auditability.
 
@@ -217,10 +217,24 @@ This is an individual project. No team members contributed code; AI tools (above
 
 1. **Fork EigenPal, don't reinvent OOXML.** Word fidelity is hard; the project focuses on AI + cloud + transparency layers.
 2. **Split models by latency/cost.** Groq for sub-second autofill; OpenAI for multi-step agent tool loops.
-3. **Server-side AI keys.** All LLM calls go through Supabase Edge Functions (prod) or Vite dev middleware — never client-side.
-4. **Transparency by instrumentation.** Paste sources and agent turns are logged to Postgres for the report view, not inferred post-hoc.
-5. **Monthly quotas in SQL.** Limits enforced in `check_agent_quota` / `check_autofill_quota` RPCs, not just UI guards.
+3. **Report layout: view tabs above the page, not in the sidebar.** When splitting external help (document) from internal help (agent, autofill), AI put **Document** / **Internal help** in the left rail and moved section tabs elsewhere. Author said that was backwards — the sidebar stays **Sections** (Tab 1, Tab 2, outline), and the view toggle is centered pill tabs above the paper preview (Neopply-style green active state).
+4. **Agent activity: outcomes, not plumbing.** AI first rendered every tool step in the report — read document, find text, paragraph UUIDs, raw `**markdown**`. Author wanted a classroom-facing feed: hide read/find noise, strip internal paragraph IDs, render bold and lists as real UI, and show track-changes previews (strikethrough + green insert) only when the agent actually edited text.
+5. **Autosave / version history** — not Google's OT-per-keystroke model and not the "save full body every N seconds" pattern AI first suggested; instead revision checkpoints are debounced and deduped (`record_document_revision_checkpoint`). An earlier delta-per-edit approach was dropped after it produced ~10+ Supabase writes per minute — checkpoints-only keeps version history without treating every keystroke as a row.
+6. **Autofill transparency: Tab accepts only.** AI logged every ghost suggestion in `ai_usage_events` as soon as Groq returned it. Author insisted the report and quota count only what the user explicitly accepted with **Tab** — store the exact inserted text in `accepted_text`, don't list suggestions they ignored or dismissed with Esc.
+7. **Internal help scoped by the sidebar tab you click.** AI nested Tab 1 / Tab 2 groups inside each Internal help section. Author wanted the existing **Sections** sidebar to drive the filter: select Tab 2, see only Tab 2 agent threads and autocompletes — not every tab stacked in nested accordions.
+8. **Paste sources: still in the document.** AI listed every URL ever logged in `document_flagged_events`. Author wanted sources hidden once the highlighted paste text is no longer present in the body — stale events stay in Postgres, but the report only shows sources that still match live highlights.
+9. **Autofill context in the editor, not only Settings.** The autofill plan put a global default prompt in Settings and manual writing samples behind a separate page. Author said prompts are per-document (users edit them as they work), and writing samples should be pasteable inline above the agent panel — Settings remains for account-wide stuff, but the day-to-day controls live next to where you write.
+10. **Monthly AI quotas, not daily.** AI scaffolded per-day caps (`used_today`, `daily_limit`). Author pushed for Cursor-style monthly buckets and rebalanced agent vs autofill limits around unit economics
 
+---
+
+## Limitations
+
+1. **Paste-source tracking needs a Chrome extension.** Browsers do not expose “which tab did this copy come from?” on paste for security reasons; clipboard HTML sometimes embeds a URL, but that is unreliable. A Manifest V3 extension records the source tab at copy time — without it, external pastes may still be flagged as external, but often without an attributable URL. Other approaches (reading other tabs, hooking the OS clipboard globally) would be invasive or outright disallowed.
+
+2. **The AI report is a process log, not proof of authorship.** It shows paste events, agent sessions, and Tab-accepted autofill when instrumentation fired — not everything a student did. Someone can type manually, paste plain text with no URL, use ChatGPT in another window without copying through the extension, or accept AI help outside Jocument. The report is meant to support classroom conversation, not serve as forensic evidence.
+
+3. **Transparency can slide into a panopticon.** Logging paste sources, agent threads, and accepted autofill creates a visible audit trail — useful for trust in a classroom, but also the feeling of being watched while you write. Bentham’s panopticon works because the observed person never knows when they’re seen; here, students know the report exists even when a teacher isn’t looking. That can nudge people toward “compliance writing” (avoiding paste, avoiding the agent, performing originality) instead of honest drafting and revision. Jocument is built for disclosure and conversation between student and instructor, not continuous monitoring — but any system that records writing process has to take that chilling effect seriously, and the author doesn’t pretend this tension is fully solved.
 ---
 
 ## License
