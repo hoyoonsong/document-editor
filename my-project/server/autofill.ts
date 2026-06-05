@@ -11,8 +11,8 @@ const MAX_SAMPLE_EXCERPT = 12000
 const GENERIC_TASK_PROMPT =
   'Continue the draft naturally in the same voice and stay on topic.'
 
-/** Keep ghost text on one visual line when possible. */
-const MAX_COMPLETION_CHARS = 80
+/** Cap inline suggestion length (roughly a few lines at typical line width). */
+const MAX_COMPLETION_CHARS = 240
 
 function truncateCompletion(text: string): string {
   const t = text.trim()
@@ -24,6 +24,7 @@ function truncateCompletion(text: string): string {
 
 export type AutofillRequestBody = {
   documentId: string
+  workspaceTabId?: string | null
   prefix: string
   suffix?: string
 }
@@ -219,22 +220,7 @@ export async function runAutofillCompletion(
       ? truncateCompletion(completionText)
       : null
 
-  const approxTokens = Math.max(
-    1,
-    Math.round((prefix.length + completionText.length + system.length) / 4),
-  )
-
-  if (completion) {
-    await userClient.from('ai_usage_events').insert({
-      user_id: userId,
-      document_id: body.documentId,
-      provider: 'groq',
-      feature: 'autofill',
-      approx_tokens: approxTokens,
-    })
-  }
-
-  const usedAfter = completion ? quota.used_this_month + 1 : quota.used_this_month
+  const usedAfter = quota.used_this_month
   const limit = quota.monthly_limit || autofillMonthlyLimit(profileRow?.subscription_tier)
 
   return {

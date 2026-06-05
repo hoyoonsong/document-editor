@@ -19,13 +19,21 @@ type SourceEntry = {
   lastAt: string
 }
 
-export function ReportPasteSources({ events }: { events: FlagLike[] }) {
+export function ReportPasteSources({
+  events,
+  activeSourceUrls,
+}: {
+  events: FlagLike[]
+  /** When set, only list sources that still appear as highlights in the document. */
+  activeSourceUrls?: Set<string>
+}) {
   const sources = useMemo(() => {
     const map = new Map<string, SourceEntry>()
     for (const ev of events) {
       if (!PASTE_KINDS.has(ev.kind)) continue
       const url = sourceFromFlaggedEvent(ev)
       if (!url) continue
+      if (activeSourceUrls && !activeSourceUrls.has(url)) continue
       const cur = map.get(url)
       if (cur) {
         cur.count += 1
@@ -42,7 +50,7 @@ export function ReportPasteSources({ events }: { events: FlagLike[] }) {
     return [...map.values()].sort(
       (a, b) => new Date(b.lastAt).getTime() - new Date(a.lastAt).getTime(),
     )
-  }, [events])
+  }, [activeSourceUrls, events])
 
   if (sources.length === 0) return null
 

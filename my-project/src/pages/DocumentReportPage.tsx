@@ -4,14 +4,23 @@ import { supabase } from "../lib/supabaseClient";
 import { ReportDocumentBody } from "../components/ReportDocumentBody";
 import { ReportPasteSources } from "../components/ReportPasteSources";
 import { ReportAgentActivity } from "../components/ReportAgentActivity";
+import { ReportAutofillActivity } from "../components/ReportAutofillActivity";
+import { ReportAutofillContext } from "../components/ReportAutofillContext";
+import { ReportInternalSection } from "../components/ReportInternalSection";
 import { loadDocumentAgentMessages } from "../lib/agentInteractions";
 import type { StoredAgentMessage } from "../lib/agentInteractions";
-import { DocumentTabsSidebar, type DocTab } from "../components/DocumentTabsSidebar";
+import { groupAgentSessionsByTab } from "../lib/reportAgentTurns";
+import {
+  DocumentTabsSidebar,
+  type DocTab,
+} from "../components/DocumentTabsSidebar";
 import { buildOutline } from "../docxOutline";
 import {
   documentFromSyncedBodyJson,
   emptySyncedTabBodyJson,
+  plainTextFromDocBodyJson,
 } from "../documentBodySync";
+import { activePasteSourceUrls } from "../reportPlaintextSegments";
 import type { Json } from "../types/database";
 import { useAiReportAccess } from "../hooks/useAiReportAccess";
 
@@ -44,7 +53,9 @@ function parseReportWorkspace(json: Json | null): ReportWorkspace | null {
     .filter((tab): tab is DocTab => tab != null);
   if (tabs.length === 0) return null;
   const tabBodies =
-    o.tabBodies && typeof o.tabBodies === "object" && !Array.isArray(o.tabBodies)
+    o.tabBodies &&
+    typeof o.tabBodies === "object" &&
+    !Array.isArray(o.tabBodies)
       ? (o.tabBodies as Record<string, Json | null>)
       : {};
   const activeId =
@@ -69,12 +80,13 @@ export function DocumentReportPage() {
     Record<string, Json | null>
   >({});
   /** Active tab in editor workspace (`doc_body_json` matches this tab when single-tab). */
-  const [workspaceActiveTabId, setWorkspaceActiveTabId] = useState<string | null>(
-    null,
-  );
+  const [workspaceActiveTabId, setWorkspaceActiveTabId] = useState<
+    string | null
+  >(null);
   const [activeReportTabId, setActiveReportTabId] = useState<string | null>(
     null,
   );
+  const [activeViewTab, setActiveViewTab] = useState<string>("document");
   const reportReloadDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -119,13 +131,17 @@ export function DocumentReportPage() {
     setDocTitle(doc.title);
     setUpdatedAt(doc.updated_at);
     setDocBodyJson((doc.doc_body_json ?? null) as Json | null);
-    const workspace = parseReportWorkspace((doc.workspace_json ?? null) as Json | null);
+    const workspace = parseReportWorkspace(
+      (doc.workspace_json ?? null) as Json | null,
+    );
     const tabs = workspace?.tabs ?? [];
     setReportTabs(tabs);
     setReportTabBodies(workspace?.tabBodies ?? {});
     setWorkspaceActiveTabId(workspace?.activeId ?? tabs[0]?.id ?? null);
     setActiveReportTabId((prev) =>
-      prev && tabs.some((tab) => tab.id === prev) ? prev : (tabs[0]?.id ?? null),
+      prev && tabs.some((tab) => tab.id === prev)
+        ? prev
+        : (tabs[0]?.id ?? null),
     );
     setDocPlaintextLegacy(
       typeof doc.doc_plaintext === "string" ? doc.doc_plaintext : null,
@@ -219,7 +235,12 @@ export function DocumentReportPage() {
       }
       void supabase.removeChannel(ch);
     };
-  }, [documentId, loadFlaggedEvents, loadAgentMessages, scheduleDocumentSnapshotReload]);
+  }, [
+    documentId,
+    loadFlaggedEvents,
+    loadAgentMessages,
+    scheduleDocumentSnapshotReload,
+  ]);
 
   const updatedLabel = useMemo(() => {
     if (!updatedAt) return "";
@@ -259,18 +280,44 @@ export function DocumentReportPage() {
     workspaceActiveTabId,
   ]);
 
-  const reportTabsForSidebar = useMemo<DocTab[]>(() => {
+  const documentSectionTabs = useMemo<DocTab[]>(() => {
     if (reportTabs.length > 0) return reportTabs;
     return bodyJsonForPreview ? [{ id: "body", label: "Tab 1" }] : [];
   }, [bodyJsonForPreview, reportTabs]);
 
-  const activeSidebarTabId =
-    activeReportTabId ?? reportTabsForSidebar[0]?.id ?? "body";
+  const activeDocumentSectionId =
+    activeReportTabId ?? documentSectionTabs[0]?.id ?? "body";
 
   const activeOutlineItems = useMemo(() => {
     const doc = documentFromSyncedBodyJson(bodyJsonForPreview);
     return buildOutline(doc);
   }, [bodyJsonForPreview]);
+
+  const activePasteUrls = useMemo(() => {
+    const flat = plainTextFromDocBodyJson(bodyJsonForPreview);
+    return activePasteSourceUrls(flat, recentFlagged);
+  }, [bodyJsonForPreview, recentFlagged]);
+
+  const activeTabAgentMessageCount = useMemo(() => {
+    const groups = groupAgentSessionsByTab({
+      messages: agentMessages,
+      documentTabs: documentSectionTabs,
+      tabBodies: reportTabBodies,
+      docBodyJson,
+      workspaceActiveTabId,
+    });
+    return (
+      groups.find((group) => group.tabId === activeDocumentSectionId)
+        ?.messageCount ?? 0
+    );
+  }, [
+    agentMessages,
+    documentSectionTabs,
+    reportTabBodies,
+    docBodyJson,
+    workspaceActiveTabId,
+    activeDocumentSectionId,
+  ]);
 
   const handleOutlineSelect = useCallback((paraId: string) => {
     const el = document.querySelector(`[data-report-para-id="${paraId}"]`);
@@ -313,8 +360,13 @@ export function DocumentReportPage() {
             </p>
           </div>
           <div className="report-status-row">
-            <div className="report-status-card" aria-label="External paste count">
-              <span className="report-status-card__value">{pasteFlagCount}</span>
+            <div
+              className="report-status-card"
+              aria-label="External paste count"
+            >
+              <span className="report-status-card__value">
+                {pasteFlagCount}
+              </span>
               <span className="report-status-card__label">
                 external paste flags
               </span>
@@ -323,7 +375,9 @@ export function DocumentReportPage() {
               className="report-status-card report-status-card--agent"
               aria-label="Agent message count"
             >
-              <span className="report-status-card__value">{agentTurnCount}</span>
+              <span className="report-status-card__value">
+                {agentTurnCount}
+              </span>
               <span className="report-status-card__label">agent messages</span>
             </div>
           </div>
@@ -332,7 +386,7 @@ export function DocumentReportPage() {
 
       <section className="report-document-section">
         <div className="report-document-layout">
-          {reportTabsForSidebar.length > 0 ? (
+          {documentSectionTabs.length > 0 ? (
             <div className="report-document-sidebar">
               <DocumentTabsSidebar
                 embedded
@@ -341,9 +395,9 @@ export function DocumentReportPage() {
                 showAddTab={false}
                 canEditTabs={false}
                 onToggleCollapsed={() => {}}
-                tabs={reportTabsForSidebar}
-                activeId={activeSidebarTabId}
-                activeTabKey={activeSidebarTabId}
+                tabs={documentSectionTabs}
+                activeId={activeDocumentSectionId}
+                activeTabKey={activeDocumentSectionId}
                 onSelect={(id) => setActiveReportTabId(id)}
                 onAdd={() => {}}
                 onRename={() => {}}
@@ -353,19 +407,99 @@ export function DocumentReportPage() {
               />
             </div>
           ) : null}
-          <div className="report-document-preview">
-            <p className="report-legend">
-              <span className="report-legend__paste">Highlighted red</span> marks
-              external pasted text — hover for the site name, click to open the
-              source page. Unhighlighted text was typed or copied within the
-              document.
-            </p>
-            <ReportPasteSources events={recentFlagged} />
-            <ReportAgentActivity messages={agentMessages} />
-            <ReportDocumentBody
-              docBodyJson={bodyJsonForPreview}
-              recentFlagged={recentFlagged}
-            />
+          <div className="report-document-main">
+            <div
+              className="report-view-tabs"
+              role="tablist"
+              aria-label="Report views"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeViewTab === "document"}
+                className={`report-view-tabs__btn${
+                  activeViewTab === "document" ? " is-active" : ""
+                }`}
+                onClick={() => setActiveViewTab("document")}
+              >
+                Document
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeViewTab === "internal"}
+                className={`report-view-tabs__btn${
+                  activeViewTab === "internal" ? " is-active" : ""
+                }`}
+                onClick={() => setActiveViewTab("internal")}
+              >
+                Internal help
+              </button>
+            </div>
+            <div className="report-document-preview">
+              {activeViewTab === "document" ? (
+                <>
+                  <p className="report-legend">
+                    <span className="report-legend__paste">
+                      Highlighted red
+                    </span>{" "}
+                    marks external pasted text — hover for the site name, click
+                    to open the source page. Unhighlighted text was typed or
+                    copied within the document.
+                  </p>
+                  <ReportPasteSources
+                    events={recentFlagged}
+                    activeSourceUrls={activePasteUrls}
+                  />
+                  <ReportDocumentBody
+                    docBodyJson={bodyJsonForPreview}
+                    recentFlagged={recentFlagged}
+                  />
+                </>
+              ) : (
+                <div className="report-internal-panel">
+                  <ReportInternalSection
+                    title="Agent conversations"
+                    hint="Edits and comments the assistant made on the selected tab, plus its written reply."
+                    badge={
+                      activeTabAgentMessageCount > 0
+                        ? `${activeTabAgentMessageCount} message${
+                            activeTabAgentMessageCount === 1 ? "" : "s"
+                          }`
+                        : undefined
+                    }
+                    variant="agent"
+                    defaultExpanded={false}
+                  >
+                    <ReportAgentActivity
+                      messages={agentMessages}
+                      documentTabs={documentSectionTabs}
+                      tabBodies={reportTabBodies}
+                      docBodyJson={docBodyJson}
+                      workspaceActiveTabId={workspaceActiveTabId}
+                      activeTabId={activeDocumentSectionId}
+                    />
+                  </ReportInternalSection>
+                  {documentId ? (
+                    <>
+                      <ReportInternalSection
+                        title="Autofill activity"
+                        hint="Text the user accepted with Tab on the selected sidebar tab."
+                        variant="autofill"
+                        defaultExpanded={false}
+                      >
+                        <ReportAutofillActivity
+                          documentId={documentId}
+                          documentTabs={documentSectionTabs}
+                          workspaceActiveTabId={workspaceActiveTabId}
+                          activeTabId={activeDocumentSectionId}
+                        />
+                      </ReportInternalSection>
+                    </>
+                  ) : null}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </section>

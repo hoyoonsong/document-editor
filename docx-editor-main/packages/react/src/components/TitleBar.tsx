@@ -58,6 +58,8 @@ export interface DocumentNameProps {
   onChange?: (value: string) => void;
   /** Called when the user presses Enter (Google Docs–style: commit name, leave the field). */
   onEnter?: () => void;
+  /** Called when the title field receives focus (e.g. seed from first words when untitled). */
+  onFocus?: () => void;
   placeholder?: string;
   editable?: boolean;
   /** Focus and select all text on mount (e.g. right after creating a document). */
@@ -72,6 +74,7 @@ export function DocumentName({
   value,
   onChange,
   onEnter,
+  onFocus,
   placeholder,
   editable = true,
   autoFocus = false,
@@ -105,6 +108,7 @@ export function DocumentName({
         const raw = e.target.value;
         onChange?.(raw.endsWith('.docx') ? raw : raw + '.docx');
       }}
+      onFocus={() => onFocus?.()}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           e.preventDefault();

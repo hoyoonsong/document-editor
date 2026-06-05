@@ -10,6 +10,7 @@ import {
 } from './server/autofill'
 import { assertOpenAiKeyForDev, loadOpenAiKey } from './server/loadOpenAiKey'
 import { assertGroqKeyForDev, loadGroqKey } from './server/loadGroqKey'
+import { suggestTitleFromExcerpt } from './server/suggestTitle'
 
 function readJsonBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -148,6 +149,56 @@ function autofillDevPlugin(projectRoot: string): Plugin {
   }
 }
 
+function suggestTitleDevPlugin(projectRoot: string): Plugin {
+  return {
+    name: 'suggest-title-dev-api',
+    configureServer(server) {
+      assertGroqKeyForDev(projectRoot, server.config.mode)
+      server.middlewares.use(async (req, res, next) => {
+        const url = req.url ?? ''
+        if (!url.startsWith('/api/suggest-title')) return next()
+
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.setHeader(
+            'Access-Control-Allow-Headers',
+            'authorization, content-type, apikey',
+          )
+          res.end()
+          return
+        }
+
+        if (req.method !== 'POST') return next()
+
+        const groqKey = loadGroqKey(projectRoot, server.config.mode)
+        if (!groqKey) {
+          res.statusCode = 500
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'GROQ_API_KEY not configured' }))
+          return
+        }
+
+        try {
+          const raw = await readJsonBody(req)
+          const body = JSON.parse(raw) as { excerpt?: string }
+          const title = await suggestTitleFromExcerpt(body.excerpt ?? '', groqKey)
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ title }))
+        } catch (e) {
+          res.statusCode = 500
+          res.end(
+            JSON.stringify({
+              error: e instanceof Error ? e.message : 'Suggest title failed',
+            }),
+          )
+        }
+      })
+    },
+  }
+}
+
 function agentChatDevPlugin(projectRoot: string): Plugin {
   return {
     name: 'agent-chat-dev-api',
@@ -266,7 +317,7 @@ function agentChatDevPlugin(projectRoot: string): Plugin {
             }
           }
 
-          const result = await runAgentChatStream(body, apiKey)
+          const result = await runAgentChatStream(body, apiKey, userClient)
           const response = result.toUIMessageStreamResponse()
           res.statusCode = response.status
           response.headers.forEach((value, key) => {
@@ -302,5 +353,9 @@ function agentChatDevPlugin(projectRoot: string): Plugin {
 }
 
 export function devPlugins(projectRoot: string): Plugin[] {
-  return [agentChatDevPlugin(projectRoot), autofillDevPlugin(projectRoot)]
+  return [
+    agentChatDevPlugin(projectRoot),
+    autofillDevPlugin(projectRoot),
+    suggestTitleDevPlugin(projectRoot),
+  ]
 }

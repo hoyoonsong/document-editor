@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   convertToModelMessages,
   stepCountIs,
@@ -44,6 +45,42 @@ function formatContext(ctx: AgentContextSnapshot | undefined): string {
   return lines.length > 0 ? `\n\n[CONTEXT]\n${lines.join('\n')}` : ''
 }
 
+async function formatPersonalization(
+  supabase: SupabaseClient,
+  documentId?: string,
+): Promise<string> {
+  if (!documentId) return ''
+
+  const { data: docRow } = await supabase
+    .from('documents')
+    .select('autofill_context_prompt, autofill_style_sample_id')
+    .eq('id', documentId)
+    .maybeSingle()
+
+  const taskPrompt = docRow?.autofill_context_prompt?.trim() ?? ''
+  const sampleId = docRow?.autofill_style_sample_id as string | null | undefined
+
+  let sampleBlock = ''
+  if (sampleId) {
+    const { data: sampleRow } = await supabase
+      .from('writing_style_samples')
+      .select('title, excerpt_text, source')
+      .eq('id', sampleId)
+      .maybeSingle()
+    if (sampleRow?.excerpt_text?.trim()) {
+      const label = sampleRow.title?.trim() || sampleRow.source || 'sample'
+      sampleBlock = `[${label}]\n${sampleRow.excerpt_text.trim().slice(0, 4000)}`
+    }
+  }
+
+  if (!taskPrompt && !sampleBlock) return ''
+
+  const parts: string[] = ['\n\n[PERSONALIZATION — saved by the user for this document]']
+  if (taskPrompt) parts.push(`Assignment / task:\n${taskPrompt}`)
+  if (sampleBlock) parts.push(`Writing style reference:\n${sampleBlock}`)
+  return parts.join('\n\n')
+}
+
 const LITE_SYSTEM_PROMPT = `You are a writing assistant inside a document editor. The user has reached their monthly AI tool allowance, so you cannot read or edit the document.
 
 Help with general writing advice, brainstorming, and questions they paste into the chat. Be concise. If they need document-specific help, suggest upgrading their plan or pasting relevant excerpts.`
@@ -58,16 +95,22 @@ export type AgentChatRequestBody = {
 export async function runAgentChatStream(
   body: AgentChatRequestBody,
   apiKey: string,
+  supabase?: SupabaseClient,
 ) {
   const modelId = process.env.OPENAI_MODEL ?? 'gpt-4o-mini'
   const openai = createOpenAI({ apiKey })
   const withoutTools = body.withoutTools === true
 
+  const personalization =
+    withoutTools || !supabase
+      ? ''
+      : await formatPersonalization(supabase, body.documentId)
+
   return streamText({
     model: openai(modelId),
     system: withoutTools
       ? LITE_SYSTEM_PROMPT
-      : SYSTEM_PROMPT + formatContext(body.context),
+      : SYSTEM_PROMPT + formatContext(body.context) + personalization,
     messages: await convertToModelMessages(body.messages),
     ...(withoutTools
       ? {}

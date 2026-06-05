@@ -7,3 +7,6 @@ verify_jwt = false
 
 [functions.agent-chat]
 verify_jwt = false
+
+[functions.suggest-title]
+verify_jwt = false

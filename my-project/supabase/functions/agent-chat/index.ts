@@ -52,6 +52,42 @@ function formatContext(ctx: Record<string, unknown> | undefined): string {
   return lines.length > 0 ? `\n\n[CONTEXT]\n${lines.join('\n')}` : ''
 }
 
+async function formatPersonalization(
+  userClient: ReturnType<typeof createClient>,
+  documentId: string | undefined,
+): Promise<string> {
+  if (!documentId) return ''
+
+  const { data: docRow } = await userClient
+    .from('documents')
+    .select('autofill_context_prompt, autofill_style_sample_id')
+    .eq('id', documentId)
+    .maybeSingle()
+
+  const taskPrompt = docRow?.autofill_context_prompt?.trim() ?? ''
+  const sampleId = docRow?.autofill_style_sample_id as string | null | undefined
+
+  let sampleBlock = ''
+  if (sampleId) {
+    const { data: sampleRow } = await userClient
+      .from('writing_style_samples')
+      .select('title, excerpt_text, source')
+      .eq('id', sampleId)
+      .maybeSingle()
+    if (sampleRow?.excerpt_text?.trim()) {
+      const label = sampleRow.title?.trim() || sampleRow.source || 'sample'
+      sampleBlock = `[${label}]\n${sampleRow.excerpt_text.trim().slice(0, 4000)}`
+    }
+  }
+
+  if (!taskPrompt && !sampleBlock) return ''
+
+  const parts: string[] = ['\n\n[PERSONALIZATION — saved by the user for this document]']
+  if (taskPrompt) parts.push(`Assignment / task:\n${taskPrompt}`)
+  if (sampleBlock) parts.push(`Writing style reference:\n${sampleBlock}`)
+  return parts.join('\n\n')
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return corsOptions()
 
@@ -152,11 +188,15 @@ serve(async (req) => {
 
   const modelId = Deno.env.get('OPENAI_MODEL') ?? 'gpt-4o-mini'
 
+  const personalization = withoutTools
+    ? ''
+    : await formatPersonalization(userClient, body.documentId)
+
   const result = streamText({
     model: openai(modelId, { apiKey: openaiKey }),
     system: withoutTools
       ? LITE_SYSTEM_PROMPT
-      : SYSTEM_PROMPT + formatContext(body.context),
+      : SYSTEM_PROMPT + formatContext(body.context) + personalization,
     messages: await convertToModelMessages(body.messages),
     ...(withoutTools
       ? {}

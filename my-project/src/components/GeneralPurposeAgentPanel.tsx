@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useChat } from '@ai-sdk/react'
 import {
-  AgentChatLog,
   AgentComposer,
   AgentSuggestionChip,
   type AgentMessage,
@@ -9,7 +8,6 @@ import {
 } from '@eigenpal/docx-js-editor'
 import {
   useDocxAgentTools,
-  getToolDisplayName,
   type EditorRefLike,
 } from '@eigenpal/docx-editor-agents/react'
 import { toAgentMessages } from '@eigenpal/docx-editor-agents/ai-sdk/react'
@@ -32,7 +30,17 @@ import {
   type StoredAgentMessage,
 } from '../lib/agentInteractions'
 import { AiUsageMeter } from './AiUsageMeter'
+import { AgentChatLogWithAttachments } from './AgentChatLogWithAttachments'
 import { supabase } from '../lib/supabaseClient'
+import {
+  formatMessageWithAttachments,
+} from '../lib/attachmentLabel'
+
+export type AgentComposerAttachment = {
+  id: string
+  text: string
+  label: string
+}
 
 const SUGGESTIONS = [
   'Summarize this document in 5 bullets.',
@@ -55,10 +63,14 @@ type Props = {
   editorRef: React.RefObject<DocxEditorRef | null>
   documentId: string
   userId: string
+  /** Active document section tab when the agent runs (for AI report grouping). */
+  workspaceTabId: string
   agentQuota: AiQuota | null
   autofillQuota: AiQuota | null
   showAutofillUsage: boolean
   withoutTools: boolean
+  attachments: AgentComposerAttachment[]
+  onAttachmentsChange: (next: AgentComposerAttachment[]) => void
   onAgentQuotaChange: (quota: AiQuota) => void
   onQuotaExceeded: () => void
 }
@@ -68,6 +80,7 @@ function agentMessageToStoredRow(
   documentId: string,
   userId: string,
   sessionId: string,
+  workspaceTabId: string,
 ): StoredAgentMessage {
   return {
     id: m.id,
@@ -78,6 +91,7 @@ function agentMessageToStoredRow(
     content: m.text,
     tool_calls: toolCallsForStorage(m.toolCalls) ?? null,
     model: null,
+    workspace_tab_id: workspaceTabId,
     created_at: new Date().toISOString(),
   }
 }
@@ -107,10 +121,13 @@ export function GeneralPurposeAgentPanel({
   editorRef,
   documentId,
   userId,
+  workspaceTabId,
   agentQuota,
   autofillQuota,
   showAutofillUsage,
   withoutTools,
+  attachments,
+  onAttachmentsChange,
   onAgentQuotaChange,
   onQuotaExceeded,
 }: Props) {
@@ -287,6 +304,7 @@ export function GeneralPurposeAgentPanel({
         documentId,
         userId,
         sessionIdRef.current,
+        workspaceTabId,
       )
       allRowsRef.current = [...allRowsRef.current, row]
       storedRowsRef.current = [...storedRowsRef.current, row]
@@ -302,6 +320,7 @@ export function GeneralPurposeAgentPanel({
           role: 'assistant',
           content: assistant.text,
           toolCalls: toolCallsForStorage(assistant.toolCalls),
+          workspaceTabId,
           countTowardQuota: !withoutToolsRef.current,
         })
         loggedUsageMessageIds.current.add(assistant.id)
@@ -420,17 +439,23 @@ export function GeneralPurposeAgentPanel({
   const sendMessage = useCallback(
     (overrideText?: string) => {
       const text = (overrideText ?? input).trim()
-      if (!text || isLoading) return
+      const hasAttachments = attachments.length > 0
+      if ((!text && !hasAttachments) || isLoading) return
 
       if (!withoutTools && agentQuota && agentQuota.remaining <= 0) {
         onQuotaExceeded()
         return
       }
 
+      const fullText = formatMessageWithAttachments(
+        text,
+        attachments.map((a) => ({ label: a.label, text: a.text })),
+      )
+
       const userMsg: AgentMessage = {
         id: crypto.randomUUID(),
         role: 'user',
-        text,
+        text: fullText,
         status: 'done',
       }
 
@@ -440,15 +465,17 @@ export function GeneralPurposeAgentPanel({
         documentId,
         userId,
         sessionIdRef.current,
+        workspaceTabId,
       )
       allRowsRef.current = [...allRowsRef.current, row]
       storedRowsRef.current = [...storedRowsRef.current, row]
       setConversationLog((prev) => [...prev, userMsg])
       syncAllSessions(allRowsRef.current)
+      const titleSource = text || attachments[0]?.label || 'New chat'
       setAllSessions((prev) =>
         prev.map((s) =>
           s.sessionId === sessionIdRef.current
-            ? { ...s, title: text.slice(0, 48), updatedAt: new Date().toISOString() }
+            ? { ...s, title: titleSource.slice(0, 48), updatedAt: new Date().toISOString() }
             : s,
         ),
       )
@@ -459,17 +486,19 @@ export function GeneralPurposeAgentPanel({
         userId,
         sessionId: sessionIdRef.current,
         role: 'user',
-        content: text,
+        content: fullText,
+        workspaceTabId,
       })
 
       void chat.sendMessage({
         id: userMsg.id,
         role: 'user',
-        parts: [{ type: 'text', text }],
+        parts: [{ type: 'text', text: fullText }],
       })
       if (!overrideText) setInput('')
+      onAttachmentsChange([])
     },
-    [chat, documentId, userId, input, isLoading, syncAllSessions, withoutTools, agentQuota, onQuotaExceeded],
+    [chat, documentId, userId, workspaceTabId, input, isLoading, syncAllSessions, withoutTools, agentQuota, onQuotaExceeded, attachments, onAttachmentsChange],
   )
 
   const error = chat.error ? chat.error.message : null
@@ -503,11 +532,10 @@ export function GeneralPurposeAgentPanel({
           anchorRef={tabsBarRef}
         />
       </div>
-      <AgentChatLog
+      <AgentChatLogWithAttachments
         messages={displayMessages}
         loading={isLoading || !historyLoaded}
         error={error}
-        humanizeToolName={getToolDisplayName}
         emptyState={
           historyLoaded && conversationLog.length === 0 ? (
             <div className="agent-panel-welcome">
@@ -530,14 +558,35 @@ export function GeneralPurposeAgentPanel({
           ) : null
         }
       />
-      <AgentComposer
-        value={input}
-        onChange={setInput}
-        onSubmit={() => sendMessage()}
-        disabled={isLoading || !historyLoaded}
-        placeholder="Ask the agent…"
-        footnote="Saved to your account — only new messages call the AI."
-      />
+      <div className="agent-composer-stack">
+        {attachments.length > 0 ? (
+          <div className="agent-composer-attachments">
+            {attachments.map((a) => (
+              <span key={a.id} className="agent-composer-attachment">
+                <span className="agent-composer-attachment__label">{a.label}</span>
+                <button
+                  type="button"
+                  className="agent-composer-attachment__remove"
+                  aria-label="Remove attachment"
+                  onClick={() =>
+                    onAttachmentsChange(attachments.filter((x) => x.id !== a.id))
+                  }
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <AgentComposer
+          value={input}
+          onChange={setInput}
+          onSubmit={() => sendMessage()}
+          disabled={isLoading || !historyLoaded}
+          placeholder="Ask the agent…"
+          footnote="Saved to your account — only new messages call the AI."
+        />
+      </div>
     </div>
   )
 }

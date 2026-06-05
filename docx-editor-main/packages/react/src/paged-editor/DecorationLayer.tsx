@@ -163,11 +163,17 @@ function syncDecorations(
   for (const { decoration, from, to } of decorations) {
     if (from === to) {
       const dom = getWidgetDOM(decoration, view);
-      if (!dom) continue;
-      if (isAutofillGhostDom(dom)) {
+      if (dom && isAutofillGhostDom(dom)) {
         autofillWidgets.push({ decoration, from, to });
-        continue;
       }
+    }
+  }
+
+  for (const { decoration, from, to } of decorations) {
+    if (from === to) {
+      const dom = getWidgetDOM(decoration, view);
+      if (!dom) continue;
+      if (isAutofillGhostDom(dom)) continue;
 
       const coords = ctx.getCoordinatesForPosition(from);
       if (!coords) continue;
@@ -231,6 +237,86 @@ function isAutofillGhostDom(dom: HTMLElement): boolean {
   );
 }
 
+type LineBand = {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+};
+
+function getParagraphLineBands(
+  pagesContainer: HTMLElement,
+  from: number,
+  cursorOverlayY: number,
+  offset: { x: number; y: number },
+  zoom: number,
+  metrics: { contentLeft: number; contentWidth: number },
+): { cursorLineIdx: number; bands: LineBand[] } {
+  const spanAtCursor = findSpanAtPos(pagesContainer, from);
+  const paragraphEl = spanAtCursor?.closest('.layout-paragraph') as HTMLElement | null;
+  if (!paragraphEl) {
+    return { cursorLineIdx: 0, bands: [] };
+  }
+
+  const containerRect = pagesContainer.getBoundingClientRect();
+  const bands: LineBand[] = [];
+  let cursorLineIdx = 0;
+  let bestDist = Infinity;
+
+  for (const line of paragraphEl.querySelectorAll('.layout-line')) {
+    const rect = line.getBoundingClientRect();
+    const top = (rect.top - containerRect.top) / zoom + offset.y;
+    const height = rect.height / zoom;
+    const dist = Math.abs(top - cursorOverlayY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      cursorLineIdx = bands.length;
+    }
+    bands.push({
+      top,
+      left: metrics.contentLeft + offset.x,
+      width: metrics.contentWidth,
+      height,
+    });
+  }
+
+  return { cursorLineIdx, bands };
+}
+
+function lineBandAt(
+  bands: LineBand[],
+  cursorLineIdx: number,
+  lineIndex: number,
+  lineHeight: number,
+): LineBand {
+  const idx = cursorLineIdx + lineIndex;
+  if (idx < bands.length) return bands[idx]!;
+
+  const last = bands[bands.length - 1]!;
+  const prev = bands[idx - 1] ?? last;
+  const spacing =
+    idx > cursorLineIdx + 1 && bands[idx - 2]
+      ? prev.top - bands[idx - 2]!.top
+      : last.height || lineHeight;
+
+  return {
+    top: prev.top + spacing,
+    left: last.left,
+    width: last.width,
+    height: last.height || lineHeight,
+  };
+}
+
+function appendLineBandMask(fragment: DocumentFragment, band: LineBand): void {
+  const el = document.createElement('div');
+  el.className = 'docx-autofill-line-mask';
+  el.style.cssText =
+    `position:absolute;left:${band.left}px;top:${band.top}px;` +
+    `width:${band.width}px;height:${band.height}px;` +
+    `background:#ffffff;z-index:11;pointer-events:none;box-sizing:border-box;`;
+  fragment.appendChild(el);
+}
+
 function renderAutofillOverlay(
   fragment: DocumentFragment,
   view: EditorView,
@@ -269,6 +355,8 @@ function renderAutofillOverlay(
     const leadingGapWidth = leadingGap ? measure(' ') : 0;
     const firstLineMax = Math.max(40, metrics.firstLineMax - leadingGapWidth);
 
+    // Ghost + suffix reflow as one inline paragraph — suffix text shifts right/wraps
+    // like it would if the ghost were real inserted text.
     const flowLines: AutofillFlowLine[] =
       suffix.length > 0
         ? layoutGhostWithSuffix(
@@ -285,15 +373,52 @@ function renderAutofillOverlay(
             measure,
           ).map((ghost) => ({ ghost, suffix: '' }));
 
-    for (let i = 0; i < flowLines.length; i++) {
+    const cursorOverlayY = coords.y + offset.y;
+    const { cursorLineIdx, bands } = getParagraphLineBands(
+      pagesContainer,
+      from,
+      cursorOverlayY,
+      offset,
+      zoom,
+      metrics,
+    );
+
+    let visibleLines = flowLines;
+    if (suffix.length === 0) {
+      const nextBlockTop = findNextBlockOverlayTop(
+        view,
+        pagesContainer,
+        from,
+        cursorOverlayY,
+        offset,
+        zoom,
+      );
+      if (nextBlockTop != null) {
+        const maxLines = Math.max(1, Math.floor((nextBlockTop - cursorOverlayY) / lineHeight));
+        visibleLines = flowLines.slice(0, maxLines);
+      }
+    }
+
+    if (suffix.length > 0 && bands.length > 0) {
+      const maskCount = Math.max(visibleLines.length, bands.length - cursorLineIdx);
+      for (let i = 0; i < maskCount; i++) {
+        appendLineBandMask(fragment, lineBandAt(bands, cursorLineIdx, i, lineHeight));
+      }
+    }
+
+    for (let i = 0; i < visibleLines.length; i++) {
+      const band = bands.length > 0
+        ? lineBandAt(bands, cursorLineIdx, i, lineHeight)
+        : null;
+      const top = band?.top ?? overlayTopForLine(i, cursorOverlayY, getParagraphLineTops(pagesContainer, from, offset, zoom), lineHeight);
       appendAutofillLine(
         fragment,
-        flowLines[i],
+        visibleLines[i],
         i,
+        top,
         coords,
         metrics,
         offset,
-        lineHeight,
         fontInfo.css,
         i === 0 ? leadingGapWidth : 0,
       );
@@ -331,16 +456,15 @@ function appendAutofillLine(
   fragment: DocumentFragment,
   line: AutofillFlowLine,
   lineIndex: number,
+  top: number,
   coords: { x: number; y: number; height: number },
   metrics: { firstLineMax: number; contentLeft: number; contentWidth: number },
   offset: { x: number; y: number },
-  lineHeight: number,
   fontCss: string,
   leadingGapWidth = 0,
 ): void {
   const left =
     (lineIndex === 0 ? coords.x + leadingGapWidth : metrics.contentLeft) + offset.x;
-  const top = coords.y + offset.y + lineIndex * lineHeight;
   const maxW = lineIndex === 0 ? metrics.firstLineMax : metrics.contentWidth;
 
   const lineEl = document.createElement('div');
@@ -506,6 +630,92 @@ function getWordPrefixBefore(state: EditorState, from: number): string {
   const textBefore = state.doc.textBetween($pos.start(), from, '');
   const lastSpace = textBefore.lastIndexOf(' ');
   return lastSpace >= 0 ? textBefore.slice(lastSpace + 1) : textBefore;
+}
+
+function getParagraphLineTops(
+  pagesContainer: HTMLElement,
+  from: number,
+  offset: { x: number; y: number },
+  zoom: number,
+): number[] {
+  const spanAtCursor = findSpanAtPos(pagesContainer, from);
+  const paragraph = spanAtCursor?.closest('.layout-paragraph');
+  if (!paragraph) return [];
+  const containerRect = pagesContainer.getBoundingClientRect();
+  const tops: number[] = [];
+  for (const line of paragraph.querySelectorAll('.layout-line')) {
+    const rect = line.getBoundingClientRect();
+    tops.push((rect.top - containerRect.top) / zoom + offset.y);
+  }
+  return tops.sort((a, b) => a - b);
+}
+
+function overlayTopForLine(
+  lineIndex: number,
+  cursorOverlayY: number,
+  paragraphLineTops: number[],
+  lineHeight: number,
+): number {
+  if (paragraphLineTops.length === 0) {
+    return cursorOverlayY + lineIndex * lineHeight;
+  }
+
+  let cursorLineIdx = 0;
+  for (let i = 1; i < paragraphLineTops.length; i++) {
+    if (
+      Math.abs(paragraphLineTops[i] - cursorOverlayY) <
+      Math.abs(paragraphLineTops[cursorLineIdx] - cursorOverlayY)
+    ) {
+      cursorLineIdx = i;
+    }
+  }
+
+  const targetIdx = cursorLineIdx + lineIndex;
+  if (targetIdx < paragraphLineTops.length) {
+    return paragraphLineTops[targetIdx];
+  }
+
+  const linesAfterCursor = paragraphLineTops.length - cursorLineIdx;
+  const avgSpacing =
+    linesAfterCursor > 1
+      ? (paragraphLineTops[paragraphLineTops.length - 1] - paragraphLineTops[cursorLineIdx]) /
+        (linesAfterCursor - 1)
+      : lineHeight;
+
+  const lastKnown = paragraphLineTops[paragraphLineTops.length - 1];
+  return lastKnown + (targetIdx - paragraphLineTops.length + 1) * avgSpacing;
+}
+
+/** Top of the next text block after the cursor paragraph (not lines within it). */
+function findNextBlockOverlayTop(
+  view: EditorView,
+  pagesContainer: HTMLElement,
+  from: number,
+  cursorOverlayY: number,
+  offset: { x: number; y: number },
+  zoom: number,
+): number | null {
+  const blockEnd = view.state.doc.resolve(from).end();
+  const containerRect = pagesContainer.getBoundingClientRect();
+  let minTop: number | null = null;
+
+  const bump = (el: Element) => {
+    const pmStart = Number((el as HTMLElement).dataset.pmStart);
+    if (!Number.isFinite(pmStart) || pmStart <= blockEnd) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.height < 1) return;
+    const top = (rect.top - containerRect.top) / zoom + offset.y;
+    if (top <= cursorOverlayY + 1) return;
+    if (minTop === null || top < minTop) minTop = top;
+  };
+
+  for (const spanEl of findBodyPmSpans(pagesContainer)) bump(spanEl);
+  for (const emptyRun of findBodyEmptyRuns(pagesContainer)) {
+    const paragraph = emptyRun.closest('.layout-paragraph');
+    if (paragraph) bump(paragraph);
+  }
+
+  return minTop;
 }
 
 /** Visual / insert gap before ghost when continuing after a word without typing space. */

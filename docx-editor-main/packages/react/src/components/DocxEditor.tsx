@@ -414,6 +414,8 @@ export interface DocxEditorProps {
   onDocumentNameChange?: (name: string) => void;
   /** Called when the user presses Enter in the document name field */
   onDocumentNameEnter?: () => void;
+  /** Called when the document name field is focused */
+  onDocumentNameFocus?: () => void;
   /** Focus the document name field on mount (e.g. new document) */
   autoFocusDocumentName?: boolean;
   /** Whether the document name is editable (default: true) */
@@ -1343,6 +1345,7 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     documentName,
     onDocumentNameChange,
     onDocumentNameEnter,
+    onDocumentNameFocus,
     autoFocusDocumentName = false,
     documentNameEditable = true,
     renderTitleBarRight,
@@ -5132,6 +5135,7 @@ body { background: white; }
                             value={documentName}
                             onChange={onDocumentNameChange}
                             onEnter={onDocumentNameEnter}
+                            onFocus={onDocumentNameFocus}
                             autoFocus={autoFocusDocumentName}
                             editable={documentNameEditable}
                           />

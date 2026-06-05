@@ -11,6 +11,7 @@ export type StoredAgentMessage = {
   content: string
   tool_calls: AgentToolCall[] | null
   model: string | null
+  workspace_tab_id: string | null
   created_at: string
 }
 
@@ -123,6 +124,7 @@ export async function persistAgentMessage(args: {
   content: string
   toolCalls?: AgentToolCall[]
   model?: string
+  workspaceTabId?: string | null
   countTowardQuota?: boolean
 }): Promise<{ ok: boolean; error?: string; id?: string; usageError?: string }> {
   const rowId =
@@ -138,6 +140,7 @@ export async function persistAgentMessage(args: {
       content: args.content,
       tool_calls: (args.toolCalls?.length ? args.toolCalls : null) as Json | null,
       model: args.model ?? null,
+      workspace_tab_id: args.workspaceTabId ?? null,
     },
     { onConflict: 'id' },
   )
@@ -160,6 +163,7 @@ export async function persistAgentMessage(args: {
       provider: 'openai',
       feature: 'agent',
       approx_tokens: approxTokens,
+      workspace_tab_id: args.workspaceTabId ?? null,
     })
     if (usageErr) {
       console.warn('[agent] usage insert:', usageErr.message)
@@ -177,7 +181,9 @@ export async function loadDocumentAgentMessages(
 ): Promise<StoredAgentMessage[]> {
   let query = supabase
     .from('document_agent_messages')
-    .select('id,document_id,user_id,session_id,role,content,tool_calls,model,created_at')
+    .select(
+      'id,document_id,user_id,session_id,role,content,tool_calls,model,workspace_tab_id,created_at',
+    )
     .eq('document_id', documentId)
     .order('created_at', { ascending: true })
     .limit(limit)
@@ -197,6 +203,8 @@ export async function loadDocumentAgentMessages(
     ...row,
     role: row.role as 'user' | 'assistant',
     tool_calls: parseToolCalls(row.tool_calls),
+    workspace_tab_id:
+      typeof row.workspace_tab_id === 'string' ? row.workspace_tab_id : null,
   }))
 }
 

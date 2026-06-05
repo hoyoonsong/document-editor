@@ -10,7 +10,9 @@ import {
 } from "@eigenpal/docx-js-editor";
 import { DocumentTrashedBanner } from "./components/DocumentTrashedBanner";
 import { DocumentVersionHistory } from "./components/DocumentVersionHistory";
-import { GeneralPurposeAgentPanel } from "./components/GeneralPurposeAgentPanel";
+import { GeneralPurposeAgentPanel, type AgentComposerAttachment } from "./components/GeneralPurposeAgentPanel";
+import { SelectionAddToAgent } from "./components/SelectionAddToAgent";
+import { formatAttachmentLabel } from "./lib/attachmentLabel";
 import "@eigenpal/docx-js-editor/styles.css";
 import {
   DocumentTabsSidebar,
@@ -19,7 +21,11 @@ import {
 import { IcDocsTab } from "./components/DocsIcons";
 import { buildOutline, type OutlineItem } from "./docxOutline";
 import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
-import { createDocxAutofillPlugin } from "./docxAutofillPlugin";
+import {
+  createDocxAutofillPlugin,
+  type CreateDocxAutofillPluginOptions,
+} from "./docxAutofillPlugin";
+import { logAutofillAcceptance } from "./lib/autofillClient";
 import { AutofillContextPanel } from "./components/AutofillContextPanel";
 import { AiQuotaExhaustedModal } from "./components/AiQuotaExhaustedModal";
 import type { AiQuotaFeature } from "./components/AiQuotaExhaustedModal";
@@ -61,7 +67,15 @@ import {
   bodyJsonHasEditorContent,
   pickSubstantiveBodyJson,
   hashSyncedBodyJson,
+  plainTextFromDocBodyJson,
 } from "./documentBodySync";
+import {
+  isUntitledDocument,
+  normalizeStoredTitle,
+  titleFromFirstWords,
+  UNTITLED_DOCUMENT,
+} from "./lib/documentTitle";
+import { fetchSuggestedDocumentTitle } from "./lib/suggestDocumentTitle";
 import { revisionBodyByteSize } from "./documentRevisionLog";
 import type { Json } from "./types/database";
 
@@ -71,6 +85,8 @@ const AI_LIMITED_MODE_KEY = "doc-ai-limited-mode";
 const HISTORY_VERSION_TICK_MS = 55_000;
 /** Debounced check for milestone versions (paste / large edit) without tying to autosave. */
 const HISTORY_SIGNIFICANT_CHECK_MS = 4_000;
+const AUTO_TITLE_DEBOUNCE_MS = 2_500;
+const AUTO_TITLE_MIN_CHARS = 80;
 
 function readAgentPanelPreference(): boolean {
   try {
@@ -261,6 +277,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const [agentPanelOpen, setAgentPanelOpenState] = useState(
     readAgentPanelPreference,
   );
+  const [agentAttachments, setAgentAttachments] = useState<AgentComposerAttachment[]>([]);
   const setAgentPanelOpen = useCallback((open: boolean) => {
     setAgentPanelOpenState(open);
     try {
@@ -269,6 +286,17 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       /* ignore */
     }
   }, []);
+  const handleAddSelectionToAgent = useCallback((text: string) => {
+    setAgentAttachments((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        text,
+        label: formatAttachmentLabel(text),
+      },
+    ]);
+    setAgentPanelOpen(true);
+  }, [setAgentPanelOpen]);
   const [trashedAt, setTrashedAt] = useState<string | null>(null);
   const [restoringTrash, setRestoringTrash] = useState(false);
   const trashedAtRef = useRef<string | null>(null);
@@ -302,7 +330,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     { id: initialTabId, label: "Tab 1" },
   ]);
   const [activeId, setActiveId] = useState(initialTabId);
-  const [documentTitle, setDocumentTitle] = useState("Untitled document");
+  const [documentTitle, setDocumentTitle] = useState(UNTITLED_DOCUMENT);
+  const documentTitleRef = useRef(documentTitle);
+  const titleUserEditedRef = useRef(false);
+  const autoTitleDoneRef = useRef(false);
+  const titleSuggestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const titleSuggestAbortRef = useRef<AbortController | null>(null);
   const [tabBuffers, setTabBuffers] = useState<Record<string, ArrayBuffer>>({});
   const [tabBodyJsons, setTabBodyJsons] = useState<Record<string, Json | null>>(
     {},
@@ -369,12 +402,24 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     lastHistoryCheckpointMsRef.current = null;
     lastHistoryBodyHashRef.current = null;
     lastHistoryCheckpointBodyRef.current = null;
+    titleUserEditedRef.current = false;
+    autoTitleDoneRef.current = false;
+    if (titleSuggestTimerRef.current) {
+      clearTimeout(titleSuggestTimerRef.current);
+      titleSuggestTimerRef.current = null;
+    }
+    titleSuggestAbortRef.current?.abort();
+    titleSuggestAbortRef.current = null;
     queueMicrotask(() => setLivePresencePeers([]));
   }, [cloudDocumentId]);
 
   useEffect(() => {
     activeIdRef.current = activeId;
   }, [activeId]);
+
+  useEffect(() => {
+    documentTitleRef.current = documentTitle;
+  }, [documentTitle]);
 
   useEffect(() => {
     tabsRef.current = tabs;
@@ -488,23 +533,111 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     };
   }, []);
 
+  const plainTextFromEditor = useCallback((): string => {
+    const body = snapshotDocumentBodyJson(
+      editorRef.current?.getDocument() ?? null,
+    ) as Json | null;
+    return plainTextFromDocBodyJson(body).trim();
+  }, []);
+
+  const handleDocumentNameChange = useCallback((name: string) => {
+    titleUserEditedRef.current = true;
+    autoTitleDoneRef.current = true;
+    setDocumentTitle(normalizeStoredTitle(name));
+  }, []);
+
+  const handleDocumentNameFocus = useCallback(() => {
+    if (!isUntitledDocument(documentTitle)) return;
+    const derived = titleFromFirstWords(plainTextFromEditor());
+    if (!derived) return;
+    setDocumentTitle(normalizeStoredTitle(derived));
+  }, [documentTitle, plainTextFromEditor]);
+
+  const scheduleAutoTitle = useCallback(
+    (doc: Document) => {
+      if (
+        !cloudMode ||
+        !cloudDocumentId ||
+        trashedAtRef.current ||
+        titleUserEditedRef.current ||
+        autoTitleDoneRef.current
+      ) {
+        return;
+      }
+      if (!isUntitledDocument(documentTitleRef.current)) return;
+
+      const excerpt = plainTextFromDocBodyJson(
+        snapshotDocumentBodyJson(doc) as Json | null,
+      ).trim();
+      if (excerpt.length < AUTO_TITLE_MIN_CHARS) return;
+
+      if (titleSuggestTimerRef.current) {
+        clearTimeout(titleSuggestTimerRef.current);
+      }
+      titleSuggestTimerRef.current = setTimeout(() => {
+        titleSuggestTimerRef.current = null;
+        if (
+          titleUserEditedRef.current ||
+          autoTitleDoneRef.current ||
+          !isUntitledDocument(documentTitleRef.current)
+        ) {
+          return;
+        }
+        titleSuggestAbortRef.current?.abort();
+        const ac = new AbortController();
+        titleSuggestAbortRef.current = ac;
+        void (async () => {
+          const headers = await getAutofillAuthHeaders();
+          const suggested = await fetchSuggestedDocumentTitle({
+            documentId: cloudDocumentId,
+            excerpt,
+            headers,
+            signal: ac.signal,
+          });
+          if (ac.signal.aborted || !suggested) return;
+          if (
+            titleUserEditedRef.current ||
+            !isUntitledDocument(documentTitleRef.current)
+          ) {
+            return;
+          }
+          autoTitleDoneRef.current = true;
+          setDocumentTitle(normalizeStoredTitle(suggested));
+        })();
+      }, AUTO_TITLE_DEBOUNCE_MS);
+    },
+    [cloudMode, cloudDocumentId, getAutofillAuthHeaders],
+  );
+
   const smartTypingPlugin = useMemo(() => createDocxSmartTypingPlugin(), []);
 
-  const autofillConfigRef = useRef({
+  const autofillConfigRef = useRef<CreateDocxAutofillPluginOptions>({
     enabled: false,
-    documentId: null as string | null,
+    documentId: null,
+    workspaceTabId: null,
     getAuthHeaders: getAutofillAuthHeaders,
     onQuotaUpdate: setAutofillQuota,
-    onQuotaExceeded: (_quota: AiQuota) => {},
+    onQuotaExceeded: () => {},
   });
   autofillConfigRef.current = {
     enabled: Boolean(canUseAiAutofill && cloudDocumentId && !trashedAt && !aiLimitedMode),
     documentId: cloudDocumentId ?? null,
+    workspaceTabId: activeId,
     getAuthHeaders: getAutofillAuthHeaders,
     onQuotaUpdate: setAutofillQuota,
     onQuotaExceeded: (quota) => {
       setAutofillQuota(quota);
       setQuotaModalFeature("autofill");
+    },
+    onAccepted: (acceptedText) => {
+      if (!cloudDocumentId) return;
+      void logAutofillAcceptance({
+        documentId: cloudDocumentId,
+        workspaceTabId: activeId,
+        acceptedText,
+      }).then((ok) => {
+        if (ok) void fetchAutofillQuotaRpc().then(setAutofillQuota);
+      });
     },
   };
 
@@ -1244,7 +1377,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             (row as { text_sync_revision?: unknown }).text_sync_revision,
           ) ?? 0;
         bodyDirtyRef.current = false;
-        setDocumentTitle(row.title);
+        const loadedTitle = (row.title ?? "").trim();
+        setDocumentTitle(
+          loadedTitle ? normalizeStoredTitle(loadedTitle) : UNTITLED_DOCUMENT,
+        );
+        titleUserEditedRef.current =
+          Boolean(loadedTitle) && !isUntitledDocument(loadedTitle);
+        autoTitleDoneRef.current = titleUserEditedRef.current;
         revisionHeadRef.current =
           asRevision((row as { revision_head?: unknown }).revision_head) ?? 0;
         revisionCheckpointRef.current =
@@ -1651,6 +1790,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         scheduleHistoryCheckpointCheck();
       }
       scheduleCloudCheckpoint();
+      scheduleAutoTitle(doc);
     },
     [
       scheduleOutlineRefresh,
@@ -1658,6 +1798,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       schedulePlaintextSync,
       scheduleCloudWorkspaceSave,
       scheduleHistoryCheckpointCheck,
+      scheduleAutoTitle,
       cloudMode,
     ],
   );
@@ -1744,7 +1885,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     outlineCacheRef.current = {};
     const id = newTabId();
     setTabs([{ id, label: "Tab 1" }]);
-    setDocumentTitle("Untitled document");
+    setDocumentTitle(UNTITLED_DOCUMENT);
     setTabBuffers({});
     setOutlineItems([]);
     setOutlineActiveParaId(null);
@@ -2230,7 +2371,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                     </Link>
                   )}
                   documentName={documentTitle}
-                  onDocumentNameChange={setDocumentTitle}
+                  onDocumentNameChange={handleDocumentNameChange}
+                  onDocumentNameFocus={handleDocumentNameFocus}
                   documentNameEditable={!trashedAt}
                   readOnly={Boolean(trashedAt)}
                   onDocumentNameEnter={() => editorRef.current?.focus()}
@@ -2286,10 +2428,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                                   editorRef={editorRef}
                                   documentId={cloudDocumentId}
                                   userId={user.id}
+                                  workspaceTabId={activeId}
                                   agentQuota={agentQuota}
                                   autofillQuota={autofillQuota}
                                   showAutofillUsage={canUseAiAutofill}
                                   withoutTools={aiLimitedMode}
+                                  attachments={agentAttachments}
+                                  onAttachmentsChange={setAgentAttachments}
                                   onAgentQuotaChange={setAgentQuota}
                                   onQuotaExceeded={() => setQuotaModalFeature("agent")}
                                 />
@@ -2382,6 +2527,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           </div>
         </div>
       ) : null}
+      <SelectionAddToAgent
+        editorRef={editorRef}
+        enabled={Boolean(canUseAiAgent && !trashedAt)}
+        onAdd={handleAddSelectionToAgent}
+      />
       <AiQuotaExhaustedModal
         open={quotaModalFeature !== null}
         feature={quotaModalFeature ?? "agent"}

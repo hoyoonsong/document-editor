@@ -10,6 +10,7 @@ export function autofillApiUrl(): string {
 }
 
 import type { AiQuota } from './aiUsageLimits'
+import { supabase } from './supabaseClient'
 
 export type AutofillQuota = AiQuota
 
@@ -29,6 +30,7 @@ export class AutofillQuotaError extends Error {
 
 export async function requestAutofillCompletion(args: {
   documentId: string
+  workspaceTabId?: string | null
   prefix: string
   suffix?: string
   headers: Record<string, string>
@@ -42,6 +44,7 @@ export async function requestAutofillCompletion(args: {
     },
     body: JSON.stringify({
       documentId: args.documentId,
+      workspaceTabId: args.workspaceTabId ?? null,
       prefix: args.prefix,
       suffix: args.suffix,
     }),
@@ -68,6 +71,38 @@ export async function requestAutofillCompletion(args: {
     completion: json.completion ?? null,
     quota: json.quota ?? { used: 0, limit: 0, remaining: 0 },
   }
+}
+
+const MAX_ACCEPTED_TEXT = 500
+
+/** Log when the user presses Tab to accept an inline autofill suggestion. */
+export async function logAutofillAcceptance(args: {
+  documentId: string
+  workspaceTabId: string | null
+  acceptedText: string
+}): Promise<boolean> {
+  const text = args.acceptedText.trim()
+  if (!text) return false
+
+  const { data: session } = await supabase.auth.getSession()
+  const userId = session.session?.user?.id
+  if (!userId) return false
+
+  const { error } = await supabase.from('ai_usage_events').insert({
+    user_id: userId,
+    document_id: args.documentId,
+    provider: 'groq',
+    feature: 'autofill',
+    workspace_tab_id: args.workspaceTabId,
+    accepted_text: text.slice(0, MAX_ACCEPTED_TEXT),
+    approx_tokens: Math.max(1, Math.round(text.length / 4)),
+  })
+
+  if (error) {
+    console.warn('[autofill] acceptance log:', error.message)
+    return false
+  }
+  return true
 }
 
 export async function fetchAutofillQuotaClient(

@@ -36,9 +36,11 @@ const autofillKey = new PluginKey<AutofillState>('docxAutofill')
 export type CreateDocxAutofillPluginOptions = {
   enabled: boolean
   documentId: string | null
+  workspaceTabId: string | null
   getAuthHeaders: () => Promise<Record<string, string>>
   onQuotaUpdate?: (quota: AutofillQuota) => void
   onQuotaExceeded?: (quota: AutofillQuota) => void
+  onAccepted?: (acceptedText: string) => void
 }
 
 function extractContext(state: EditorState): {
@@ -126,6 +128,7 @@ export function createDocxAutofillPlugin(
       const headers = await opts.getAuthHeaders()
       const result = await requestAutofillCompletion({
         documentId: opts.documentId,
+        workspaceTabId: opts.workspaceTabId,
         prefix: ctx.prefix,
         suffix: ctx.suffix || undefined,
         headers,
@@ -220,22 +223,7 @@ export function createDocxAutofillPlugin(
         if (!pluginState?.suggestion) return DecorationSet.empty
 
         const from = pluginState.from
-        const $pos = state.doc.resolve(from)
-        const blockEnd = $pos.end()
-        const suffix = state.doc.textBetween(from, blockEnd, '')
-
-        const decos: Decoration[] = []
-
-        if (suffix.length > 0) {
-          decos.push(
-            Decoration.inline(from, blockEnd, {
-              class: 'docx-autofill-suffix-mask',
-              style: 'background:#ffffff;',
-            }),
-          )
-        }
-
-        decos.push(
+        const decos: Decoration[] = [
           Decoration.widget(
             pluginState.from,
             () => {
@@ -250,7 +238,7 @@ export function createDocxAutofillPlugin(
             },
             { side: 1 },
           ),
-        )
+        ]
 
         return DecorationSet.create(state.doc, decos)
       },
@@ -297,6 +285,7 @@ export function createDocxAutofillPlugin(
           )
           view.dispatch(view.state.tr.insertText(insertText, pluginState.from))
           lastFetchedPrefix = ''
+          getOpts().onAccepted?.(insertText)
           return true
         }
 

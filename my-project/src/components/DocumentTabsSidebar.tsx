@@ -25,8 +25,8 @@ type Props = {
   onAdd: () => void;
   onRename: (id: string, label: string) => void;
   onCloseTab: (id: string) => void;
-  /** Outline for the active tab only (heading-based), shown nested under that tab. */
-  outlineItems?: OutlineItem[];
+  /** Outline for the active tab only (heading-based), shown nested under that tab. Omit to hide outline UI. */
+  outlineItems?: OutlineItem[] | null;
   outlineActiveParaId?: string | null;
   onOutlineSelect?: (paraId: string) => void;
   /** DocxEditorApp grid column: full-width rail, no outer border (host adds one). */
@@ -49,7 +49,7 @@ export function DocumentTabsSidebar({
   onAdd,
   onRename,
   onCloseTab,
-  outlineItems = [],
+  outlineItems,
   outlineActiveParaId = null,
   onOutlineSelect = () => {},
   embedded = false,
@@ -207,7 +207,7 @@ export function DocumentTabsSidebar({
               ) : null}
             </div>
 
-            {tab.id === activeId ? (
+            {tab.id === activeId && outlineItems != null ? (
               <div className="docs-tab-sidebar__outline-wrap">
                 <button
                   type="button"

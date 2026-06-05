@@ -142,6 +142,7 @@ export interface Database {
           content: string
           tool_calls: Json | null
           model: string | null
+          workspace_tab_id: string | null
           created_at: string
         }
         Insert: {
@@ -153,6 +154,7 @@ export interface Database {
           content?: string
           tool_calls?: Json | null
           model?: string | null
+          workspace_tab_id?: string | null
         }
         Update: Partial<
           Database['public']['Tables']['document_agent_messages']['Insert']
@@ -219,6 +221,8 @@ export interface Database {
           provider: string
           feature: string
           approx_tokens: number | null
+          workspace_tab_id: string | null
+          accepted_text: string | null
           created_at: string
         }
         Insert: {
@@ -228,6 +232,8 @@ export interface Database {
           provider: string
           feature: string
           approx_tokens?: number | null
+          workspace_tab_id?: string | null
+          accepted_text?: string | null
         }
         Update: Partial<Database['public']['Tables']['ai_usage_events']['Insert']>
       }

@@ -275,3 +275,15 @@ export function buildPlaintextSegments(
   if (pos < plain.length) out.push({ text: plain.slice(pos), flagged: false })
   return out.length > 0 ? out : [{ text: plain, flagged: false }]
 }
+
+/** Source URLs that still have highlighted paste text in the current document body. */
+export function activePasteSourceUrls(
+  plain: string,
+  events: FlagLike[],
+): Set<string> {
+  const urls = new Set<string>()
+  for (const seg of buildPlaintextSegments(plain, events)) {
+    if (seg.flagged && seg.sourceUrl) urls.add(seg.sourceUrl)
+  }
+  return urls
+}
