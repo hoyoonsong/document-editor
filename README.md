@@ -18,7 +18,7 @@ A cloud document editor with AI writing assistance and classroom-friendly transp
 - **AI writing agent** — a Cursor-style chat panel that can read the document, add margin comments, and suggest tracked changes (OpenAI `gpt-4o-mini` via Vercel AI SDK).
 - **Inline autofill** — ghost-text continuation as you type, with per-document style samples and custom prompts (Groq `llama-3.3-70b-versatile`).
 - **AI transparency report** — teachers and reviewers can see paste sources (including ChatGPT/Claude URLs), agent conversation history, and flagged events.
-- **Chrome extension** — records the source page URL when you copy text on the web, so pastes into Jocument can be attributed (`my-project/browser-extension/`).
+- **Chrome extension** — paste-source tracking for the AI report, plus a form-field copilot (essay/email fields → TipTap modal that saves as a Jocument document) in `my-project/browser-extension/`.
 - **Cloud workspace** — Supabase auth, document sharing, realtime sync, version history, trash, and Stripe-backed subscription tiers with monthly AI quotas.
 
 ---

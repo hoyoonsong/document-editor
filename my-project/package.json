@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:form-editor": "vite build --config vite.form-editor.config.ts",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",

@@ -32,6 +32,31 @@ const LITE_SYSTEM_PROMPT = `You are a writing assistant inside a document editor
 
 Help with general writing advice, brainstorming, and questions they paste into the chat. Be concise. If they need document-specific help, suggest upgrading their plan or pasting relevant excerpts.`
 
+const FORM_COPILOT_SYSTEM_PROMPT = `You are a writing assistant in a Cursor-style sidebar next to a web form field (same agent tools as the Jocument document editor).
+
+Capabilities (via tools):
+- read_document / find_text / read_selection — inspect the field draft (paragraphs tagged with paraId)
+- suggest_change — propose tracked edits the user sees inline (red strikethrough = deletion, green underline = insertion). They Accept / Reject each edit in the editor.
+
+Guidelines:
+- Call read_document before editing so you have current paraIds and text.
+- Prefer several small suggest_change calls over one giant whole-field rewrite.
+- Never paste the full revised field into chat. One short sentence max (e.g. "Suggested a warmer opening.").
+- Do not use markdown answer fences. Edits belong in the draft via suggest_change.
+- Ask a clarifying question when the request is ambiguous.`
+
+function formatFormFieldContext(label?: string, text?: string): string {
+  const parts: string[] = []
+  if (typeof label === 'string' && label.trim()) {
+    parts.push(`[FIELD LABEL]\n${label.trim()}`)
+  }
+  // Draft is also available via read_document; include a short hint for orientation.
+  const draft =
+    typeof text === 'string' && text.trim() ? text.trim().slice(0, 500) : '(empty)'
+  parts.push(`[FIELD DRAFT PREVIEW]\n${draft}`)
+  return `\n\n${parts.join('\n\n')}`
+}
+
 function formatContext(ctx: Record<string, unknown> | undefined): string {
   if (!ctx) return ''
   const lines: string[] = []
@@ -144,6 +169,9 @@ serve(async (req) => {
     messages?: unknown
     context?: Record<string, unknown>
     withoutTools?: boolean
+    formCopilot?: boolean
+    formFieldLabel?: string
+    formFieldText?: string
     documentId?: string
   }
   try {
@@ -156,9 +184,12 @@ serve(async (req) => {
     return corsJson({ error: 'messages required' }, 400)
   }
 
-  const withoutTools = body.withoutTools === true
+  const formCopilot = body.formCopilot === true
+  const withoutTools = body.withoutTools === true && !formCopilot
+  // Form copilot uses the same suggest_change tool loop as the main editor.
+  const useDocTools = (!withoutTools && !formCopilot) || formCopilot
 
-  if (!withoutTools) {
+  if (useDocTools) {
     const { data: quotaRows, error: quotaErr } = await userClient.rpc(
       'check_agent_quota',
       { p_user_id: user.id },
@@ -188,22 +219,28 @@ serve(async (req) => {
 
   const modelId = Deno.env.get('OPENAI_MODEL') ?? 'gpt-4o-mini'
 
-  const personalization = withoutTools
-    ? ''
-    : await formatPersonalization(userClient, body.documentId)
+  const personalization =
+    useDocTools && !formCopilot
+      ? await formatPersonalization(userClient, body.documentId)
+      : ''
+
+  const system = formCopilot
+    ? FORM_COPILOT_SYSTEM_PROMPT +
+      formatFormFieldContext(body.formFieldLabel, body.formFieldText)
+    : withoutTools
+      ? LITE_SYSTEM_PROMPT
+      : SYSTEM_PROMPT + formatContext(body.context) + personalization
 
   const result = streamText({
     model: openai(modelId, { apiKey: openaiKey }),
-    system: withoutTools
-      ? LITE_SYSTEM_PROMPT
-      : SYSTEM_PROMPT + formatContext(body.context) + personalization,
+    system,
     messages: await convertToModelMessages(body.messages),
-    ...(withoutTools
-      ? {}
-      : {
+    ...(useDocTools
+      ? {
           tools,
           stopWhen: stepCountIs(12),
-        }),
+        }
+      : {}),
   })
 
   return result.toUIMessageStreamResponse({

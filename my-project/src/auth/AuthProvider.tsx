@@ -9,6 +9,7 @@ import {
 } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabaseClient'
+import { pushSessionToExtension } from '../lib/extensionAuthHandoff'
 import type { FeaturePermissions } from '../lib/featurePermissions'
 import type { Database } from '../types/database'
 
@@ -108,6 +109,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await loadProfile(currentUser)
   }, [session, loadProfile])
 
+  const handoffSession = useCallback((s: Session | null) => {
+    if (!s?.access_token) {
+      pushSessionToExtension(null)
+      return
+    }
+    pushSessionToExtension({
+      accessToken: s.access_token,
+      refreshToken: s.refresh_token ?? null,
+      expiresAt: s.expires_at ? s.expires_at * 1000 : null,
+      email: s.user?.email ?? null,
+      userId: s.user?.id ?? null,
+    })
+  }, [])
+
   useEffect(() => {
     let cancelled = false
 
@@ -115,6 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (cancelled) return
       setSession(s)
       setLoading(false)
+      handoffSession(s)
       if (s?.user) void loadProfile(s.user)
     })
 
@@ -122,6 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, s) => {
       setSession(s)
+      handoffSession(s)
       if (s?.user) void loadProfile(s.user)
       else applyProfileRow(null)
     })
@@ -130,9 +147,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true
       subscription.unsubscribe()
     }
-  }, [loadProfile])
+  }, [loadProfile, applyProfileRow, handoffSession])
 
   const signOut = useCallback(async () => {
+    pushSessionToExtension(null)
     await supabase.auth.signOut()
     applyProfileRow(null)
   }, [applyProfileRow])

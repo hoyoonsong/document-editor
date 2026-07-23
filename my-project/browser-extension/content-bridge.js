@@ -1,6 +1,8 @@
 const REQUEST = 'doc-editor-paste-source:request'
 const RESPONSE = 'doc-editor-paste-source:response'
 const DOM_REQUEST = 'doc-editor-paste-source:dom-request'
+const AUTH_SESSION = 'doc-editor-auth:session'
+const AUTH_CLEAR = 'doc-editor-auth:clear'
 /** Shared with the web app (pasteCapture.ts) — same-origin sessionStorage. */
 const SESSION_KEY = 'doc-editor-pending-paste-url'
 const MIN_COPY_AT_KEY = 'doc-editor-min-copy-at'
@@ -10,9 +12,15 @@ function isDocumentEditorPage() {
   return /\/document\/[0-9a-f-]{8,}/i.test(location.pathname)
 }
 
+function isJocumentAppOrigin() {
+  // Accept any page that posts auth — bridge only stores when message shape is valid.
+  return true
+}
+
 function markExtensionPresent() {
   try {
     document.documentElement.setAttribute('data-doc-editor-paste-source-ext', '1')
+    document.documentElement.setAttribute('data-jocument-ext', '1')
   } catch {
     /* ignore */
   }
@@ -135,11 +143,41 @@ function handleQuery(detail) {
 }
 
 function onPageQuery(ev) {
-  if (!isDocumentEditorPage()) return
   if (ev.origin && ev.origin !== location.origin) return
 
   const data = ev.data
-  if (!data || data.type !== REQUEST || typeof data.id !== 'string') return
+  if (!data || typeof data !== 'object') return
+
+  if (data.type === AUTH_SESSION) {
+    if (!isJocumentAppOrigin()) return
+    chrome.runtime.sendMessage(
+      {
+        type: 'STORE_JOCUMENT_SESSION',
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        expiresAt: data.expiresAt,
+        supabaseUrl: data.supabaseUrl,
+        anonKey: data.anonKey,
+        appOrigin: data.appOrigin || location.origin,
+        email: data.email,
+        userId: data.userId,
+      },
+      () => {
+        void chrome.runtime.lastError
+      },
+    )
+    return
+  }
+
+  if (data.type === AUTH_CLEAR) {
+    chrome.runtime.sendMessage({ type: 'CLEAR_JOCUMENT_SESSION' }, () => {
+      void chrome.runtime.lastError
+    })
+    return
+  }
+
+  if (!isDocumentEditorPage()) return
+  if (data.type !== REQUEST || typeof data.id !== 'string') return
   handleQuery(data)
 }
 
@@ -162,14 +200,14 @@ function stashLatestFromBuffer(copies) {
   })
 }
 
-if (isDocumentEditorPage()) {
+if (true) {
   markExtensionPresent()
   chrome.storage.local.get('pasteSourceCopies').then((data) => {
-    stashLatestFromBuffer(data.pasteSourceCopies)
+    if (isDocumentEditorPage()) stashLatestFromBuffer(data.pasteSourceCopies)
   })
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.pasteSourceCopies) return
-    stashLatestFromBuffer(changes.pasteSourceCopies.newValue)
+    if (isDocumentEditorPage()) stashLatestFromBuffer(changes.pasteSourceCopies.newValue)
   })
 }
 

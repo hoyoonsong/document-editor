@@ -66,7 +66,7 @@ export default defineConfig(async ({ command }) => {
   return {
     envDir: __dirname,
     server: {
-      port: 5175,
+      port: 5176,
       strictPort: false,
     },
     plugins: [react(), ...devPlugins],

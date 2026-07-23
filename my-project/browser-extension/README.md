@@ -1,38 +1,44 @@
-# Document Editor — Paste Source (browser extension)
+# Jocument — browser extension
 
-Records the page URL whenever you **copy** text on the web (ChatGPT, Google, news sites, etc.). When you **paste** into Document Editor, the app asks this extension for that URL and saves it on `document_flagged_events.source_page_url` for the AI report.
+Two features in one Manifest V3 package:
 
-## Why an extension?
-
-Web pages cannot read “which tab did this paste come from?” Browsers only sometimes embed a URL inside clipboard HTML. This extension records the tab URL at copy time — the reliable approach.
+1. **Paste source** — records the page URL when you copy text, so pastes into Jocument can show source links on the AI report.
+2. **Form copilot** — Grammarly-style **J** badge on essay-like fields and email inputs; opens a TipTap editor modal that can **Apply to form** and **cloud-save as a Jocument document**.
 
 ## Install (development)
 
-1. Open Chrome → **Extensions** → enable **Developer mode**.
-2. **Load unpacked** → select this folder: `my-project/browser-extension`.
-3. After code changes: **Reload** the extension on `chrome://extensions` (required).
-4. Run the app (`npm run dev` in `my-project`).
-5. Open a document (`/document/:id`) and an external site in another tab.
-6. On the external site: select text → **Cmd+C** (automatic — no popup button).
-7. In the editor: **Paste** — console should show `extension:hit` or `resolve:session`, then telemetry flush with a URL.
+1. Build the form-editor iframe bundle (required once, and after TipTap UI changes):
 
-The extension **auto-injects** copy listeners when you switch tabs or navigate, so you usually do not need to refresh source tabs after reloading the extension.
+   ```bash
+   cd my-project
+   npm run build:form-editor
+   ```
 
-### Extension popup
+2. Open Chrome → **Extensions** → enable **Developer mode**.
+3. **Load unpacked** → select this folder: `my-project/browser-extension` (or **Reload** after updates).
+4. **Refresh** any form tab (required so the content script injects).
+5. In the extension popup, set **App URL** to your running app (e.g. `http://localhost:5176`), then **Sign in**.
+6. Run the app (`npm run dev` in `my-project`) and sign in once so the extension receives your session.
 
-Click the toolbar icon to see **recent copies** and the last automatic copy trigger (`copy`, `keyup`, `copy-main`, etc.).
+## Form copilot
 
-“Record this tab now” is only a fallback if Cmd+C did not register on a restricted page.
+1. Sign in to Jocument in a normal tab (extension popup should show **Signed in**).
+2. Open a form → focus a text / email / multi-line field → click the **J** badge.
+3. An **expanded panel** opens under the question (question stays visible) — not a full-screen modal.
+4. As you type we mirror into the form field and save a draft. **Reload the form** and empty fields refill from that draft.
+5. **Agent** opens a Cursor-style AI sidebar beside the panel. Edits use the same `suggest_change` tracked-change flow as Jocument (red strikethrough / green underline, Accept all / Reject all). **Done** closes the panel. **Open doc** opens the cloud document in Jocument.
 
-### Troubleshooting
+## Auth (cloud save)
 
-| Symptom | Fix |
-|---------|-----|
-| Popup empty after Cmd+C | Reload extension on `chrome://extensions`, then Cmd+C again on the source tab |
-| `extension:no-url` but bridge works | No copy in buffer yet — Cmd+C on external site, not inside `/document/...` |
-| `bridgeInstalled: false` | Extension disabled, wrong folder, or editor tab opened before install — refresh editor tab |
+The app session lives in page storage; the extension cannot read it cross-origin.
 
-## How it connects to the app
+1. With the extension installed, open any Jocument app page while signed in.
+2. `AuthProvider` posts tokens to the content bridge → `chrome.storage.local` (`jocumentSession`).
+3. Popup shows **Signed in as …**. **Clear extension session** removes tokens from the extension only (does not sign you out of the website).
+
+If you are not signed in, the modal still works locally and **Apply to form** works; cloud save prompts sign-in.
+
+## Paste source
 
 ```text
 [Other site]  Cmd+C  →  content-copy.js  →  background (ring buffer)
@@ -40,12 +46,18 @@ Click the toolbar icon to see **recent copies** and the last automatic copy trig
                        →  GET_LATEST_COPY  →  source_page_url in Supabase
 ```
 
-When a copy is recorded, the editor tab’s bridge also updates **sessionStorage** so paste can resolve the URL immediately.
+### Troubleshooting (paste)
 
-## Privacy
+| Symptom | Fix |
+|---------|-----|
+| Popup empty after Cmd+C | Reload extension on `chrome://extensions`, then Cmd+C again on the source tab |
+| `extension:no-url` but bridge works | No copy in buffer yet — Cmd+C on external site, not inside `/document/...` |
+| `bridgeInstalled: false` | Extension disabled, wrong folder, or editor tab opened before install — refresh editor tab |
+
+### Privacy (paste)
 
 - Copy events are stored in **chrome.storage.local** on your machine (last 40 entries).
-- Nothing is sent to a server by the extension itself.
+- Nothing is sent to a server by the extension itself for paste-source.
 - Only your logged-in editor session writes flagged events to Supabase.
 
 ## Files
@@ -54,5 +66,8 @@ When a copy is recorded, the editor tab’s bridge also updates **sessionStorage
 |------|------|
 | `content-copy-main.js` | Page-world copy/Cmd+C listener (shadow DOM) |
 | `content-copy.js` | Isolated copy listener → `RECORD_COPY` |
-| `content-bridge.js` | Editor page: answers paste-source queries |
-| `background.js` | Buffer, auto-inject scripts on tab focus |
+| `content-bridge.js` | Editor paste queries + auth session handoff |
+| `content-form-copilot.js` | Field detection, **J** badge, modal iframe host |
+| `form-editor.html` + `form-editor/` | Built TipTap modal (from `npm run build:form-editor`) |
+| `background.js` | Paste buffer, session storage, create/sync form docs |
+| `popup.html` / `popup.js` | Sign-in status + recent copies |
