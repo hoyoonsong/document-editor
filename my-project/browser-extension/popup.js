@@ -5,10 +5,18 @@ const recordBtn = document.getElementById('recordBtn')
 const authStatusEl = document.getElementById('authStatus')
 const signInBtn = document.getElementById('signInBtn')
 const signOutBtn = document.getElementById('signOutBtn')
+const permsBox = document.getElementById('permsBox')
+const permsList = document.getElementById('permsList')
 const appOriginInput = document.getElementById('appOriginInput')
 const saveOriginBtn = document.getElementById('saveOriginBtn')
 const originMsg = document.getElementById('originMsg')
 const copilotStatusEl = document.getElementById('copilotStatus')
+
+function permRow(label, on) {
+  const cls = on ? 'ok' : 'off'
+  const state = on ? 'On' : 'Off'
+  return `<li><span class="${cls}">${state}</span> · ${label}</li>`
+}
 
 function formatWhen(ts) {
   const sec = Math.round((Date.now() - ts) / 1000)
@@ -37,11 +45,25 @@ async function renderAuth() {
     authStatusEl.innerHTML = `<span class="ok">Signed in</span> as ${email || 'Jocument user'}`
     signInBtn.hidden = true
     signOutBtn.hidden = false
+    const autofill =
+      typeof resp?.canUseAiAutofill === 'boolean' ? resp.canUseAiAutofill : true
+    const agent =
+      typeof resp?.canUseAiAgent === 'boolean' ? resp.canUseAiAgent : true
+    const report =
+      typeof resp?.canViewAiReport === 'boolean' ? resp.canViewAiReport : true
+    permsList.innerHTML = [
+      permRow('AI autofill', autofill),
+      permRow('AI agent', agent),
+      permRow('AI report', report),
+    ].join('')
+    permsBox.hidden = false
   } else {
     authStatusEl.textContent =
       'Not signed in — open Jocument, sign in, then come back here.'
     signInBtn.hidden = false
     signOutBtn.hidden = true
+    permsBox.hidden = true
+    permsList.innerHTML = ''
   }
 
   signInBtn.onclick = async () => {

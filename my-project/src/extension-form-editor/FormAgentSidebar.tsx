@@ -64,6 +64,12 @@ type AuthPayload = {
   anonKey?: string
   needsAuth?: boolean
   error?: string
+  canUseAiAgent?: boolean
+  featurePermissions?: {
+    ai_autofill_enabled?: boolean
+    ai_report_visible?: boolean
+    ai_agent_enabled?: boolean
+  } | null
 }
 
 type Props = {
@@ -287,6 +293,7 @@ export function FormAgentSidebar({
   const [conversationLog, setConversationLog] = useState<AgentMessage[]>([])
   const [authReady, setAuthReady] = useState(false)
   const [signedIn, setSignedIn] = useState(false)
+  const [agentAllowed, setAgentAllowed] = useState(true)
   const [userId, setUserId] = useState<string | null>(null)
   const [hint, setHint] = useState<string | null>(null)
   const [allSessions, setAllSessions] = useState<AgentSessionSummary[]>([])
@@ -334,14 +341,20 @@ export function FormAgentSidebar({
       const resp = await sendBg<AuthPayload>({ type: 'GET_JOCUMENT_AUTH' })
       authRef.current = resp
       const ok = Boolean(resp?.signedIn && resp.accessToken && resp.supabaseUrl)
+      const allowed =
+        typeof resp?.canUseAiAgent === 'boolean'
+          ? resp.canUseAiAgent
+          : (resp?.featurePermissions?.ai_agent_enabled ?? true)
       setSignedIn(ok)
       setUserId(resp?.userId ?? null)
+      setAgentAllowed(ok ? allowed : true)
       setAuthReady(true)
       return ok ? resp : null
     } catch {
       authRef.current = null
       setSignedIn(false)
       setUserId(null)
+      setAgentAllowed(true)
       setAuthReady(true)
       return null
     }
@@ -359,6 +372,13 @@ export function FormAgentSidebar({
           const auth = authRef.current ?? (await refreshAuth())
           if (!auth?.accessToken || !auth.supabaseUrl || !auth.anonKey) {
             throw new Error('Sign in to use the agent')
+          }
+          const allowed =
+            typeof auth.canUseAiAgent === 'boolean'
+              ? auth.canUseAiAgent
+              : (auth.featurePermissions?.ai_agent_enabled ?? true)
+          if (!allowed) {
+            throw new Error('AI agent is disabled for this account')
           }
           const inFlightIds = new Set(inFlight.map((m) => m.id))
           const history = storedRowsRef.current.filter((r) => !inFlightIds.has(r.id))
@@ -740,6 +760,13 @@ export function FormAgentSidebar({
               Sign in
             </button>
           </div>
+        ) : !agentAllowed ? (
+          <div className="joc-agent-sidebar__empty">
+            <p>
+              AI agent is disabled for your account. Ask your admin to enable it in
+              Jocument.
+            </p>
+          </div>
         ) : displayMessages.length === 0 ? (
           <div className="joc-agent-sidebar__empty">
             <p>Ask for an edit — suggestions appear in the draft.</p>
@@ -794,14 +821,14 @@ export function FormAgentSidebar({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onComposerKeyDown}
-          disabled={isLoading || !signedIn}
-          placeholder="Ask the agent…"
+          disabled={isLoading || !signedIn || !agentAllowed}
+          placeholder={agentAllowed ? 'Ask the agent…' : 'Agent disabled'}
           rows={2}
         />
         <button
           type="button"
           className="joc-btn primary joc-btn-sm"
-          disabled={isLoading || !signedIn || !input.trim()}
+          disabled={isLoading || !signedIn || !agentAllowed || !input.trim()}
           onClick={() => sendMessage()}
         >
           Send

@@ -161,6 +161,7 @@ function onPageQuery(ev) {
         appOrigin: data.appOrigin || location.origin,
         email: data.email,
         userId: data.userId,
+        featurePermissions: data.featurePermissions ?? null,
       },
       () => {
         void chrome.runtime.lastError

@@ -24,6 +24,7 @@ body,
 }
 
 .joc-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -34,7 +35,8 @@ body,
   background: var(--paper);
 }
 
-.joc-shell--agent {
+.joc-shell--agent,
+.joc-shell--comments {
   flex-direction: row;
   align-items: stretch;
 }
@@ -51,11 +53,249 @@ body,
   border-right: 1px solid var(--line);
 }
 
+.joc-shell--comments .joc-editor-col {
+  border-left: 1px solid var(--line);
+}
+
+.joc-comments-sidebar {
+  width: 240px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #f3f1eb;
+  font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif;
+}
+
+.joc-comments-sidebar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.joc-comments-sidebar__title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.joc-comments-sidebar__list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+}
+
+.joc-comments-sidebar__empty {
+  margin: 12px 4px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.joc-comments-sidebar__section {
+  margin: 10px 4px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #8a867c;
+}
+
+.joc-comment-card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.joc-comment-card--resolved {
+  opacity: 0.72;
+}
+
+.joc-comment-card__quote {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: #f7f4ea;
+  border-left: 3px solid #e6b800;
+  border-radius: 0 6px 6px 0;
+  padding: 4px 8px;
+  margin: 0 0 6px;
+  font: 11px/1.35 "Iowan Old Style", Georgia, serif;
+  color: #555;
+  cursor: pointer;
+}
+
+.joc-comment-card__body {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  color: var(--ink);
+}
+
+.joc-comment-card__actions {
+  display: flex;
+  gap: 4px;
+}
+
 .joc-main {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 10px 12px 4px;
+}
+
+.joc-shell-error {
+  padding: 16px;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.joc-shell-error p {
+  margin: 0;
+  font: 13px/1.4 "Avenir Next", "Segoe UI", sans-serif;
+}
+
+.joc-sel-toolbar {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: #1f1f1f;
+  color: #f5f5f0;
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.28);
+  pointer-events: auto;
+  /* Sit clearly above/below the highlight, never on top of glyphs. */
+  transform: translateZ(0);
+}
+
+.joc-sel-toolbar--above::after,
+.joc-sel-toolbar--below::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  background: #1f1f1f;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.joc-sel-toolbar--above::after {
+  bottom: -3px;
+}
+
+.joc-sel-toolbar--below::before {
+  top: -3px;
+}
+
+.joc-sel-btn {
+  min-width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: 13px/1 "Avenir Next", "Segoe UI", sans-serif;
+  padding: 0 6px;
+}
+
+.joc-sel-btn:hover,
+.joc-sel-btn.is-active {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.joc-sel-btn-wide {
+  min-width: auto;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.joc-sel-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.22);
+  margin: 0 3px;
+}
+
+.joc-comment-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(20, 20, 20, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.joc-comment-composer {
+  width: min(100%, 320px);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+}
+
+.joc-comment-composer__quote {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  background: #f7f4ea;
+  border-left: 3px solid #e6b800;
+  border-radius: 0 6px 6px 0;
+  font: 12px/1.35 "Iowan Old Style", Georgia, serif;
+  color: #555;
+}
+
+.joc-comment-composer__field {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  font: 13px/1.4 "Avenir Next", "Segoe UI", sans-serif;
+  resize: vertical;
+  min-height: 64px;
+}
+
+.joc-comment-composer__field:focus {
+  outline: 2px solid #cfc8b8;
+  outline-offset: 1px;
+}
+
+.joc-comment-composer__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.docs-comment-range {
+  background: linear-gradient(transparent 60%, rgba(252, 232, 131, 0.75) 60%);
+  border-bottom: 2px solid #f9ab00;
+  cursor: help;
+}
+
+.docs-comment-range--resolved {
+  background: transparent;
+  border-bottom-color: #c5c5c5;
+  opacity: 0.7;
 }
 
 .joc-agent-sidebar {
@@ -520,6 +760,11 @@ body,
 
 .joc-btn.ghost {
   background: transparent;
+}
+
+.joc-btn-active {
+  background: var(--accent-soft);
+  border-color: #cfc8b8;
 }
 
 .joc-form-prose {

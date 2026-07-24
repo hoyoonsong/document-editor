@@ -28,6 +28,8 @@ const autofillKey = new PluginKey<AutofillState>('formCopilotAutofill')
 export type FormAutofillOptions = {
   /** Latest document id (cloud). */
   getDocumentId: () => string | null
+  /** Admin / account gate — same as web editor `ai_autofill_enabled`. */
+  isEnabled?: () => boolean
   /** Ask background to call platform autofill. */
   requestCompletion: (args: {
     documentId: string
@@ -68,6 +70,7 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
   addOptions() {
     return {
       getDocumentId: () => null,
+      isEnabled: () => true,
       requestCompletion: async () => ({ completion: null }),
       logAcceptance: async () => {},
       onHint: () => {},
@@ -141,6 +144,7 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
           const schedule = () => {
             clearDebounce()
             const o = opts()
+            if (o.isEnabled && !o.isEnabled()) return
             const documentId = o.getDocumentId()
             if (!documentId) return
             const st = autofillKey.getState(view.state)
@@ -149,6 +153,7 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
             debounceTimer = setTimeout(() => {
               debounceTimer = null
               void (async () => {
+                if (o.isEnabled && !o.isEnabled()) return
                 const ctx = extractContext(view.state)
                 if (!ctx) return
                 if (ctx.prefix === lastFetchedPrefix) return

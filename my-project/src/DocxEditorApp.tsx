@@ -238,6 +238,16 @@ function bodyJsonWithComments(
   }
 }
 
+/** Prefer non-empty editor threads; fall back to the host ref (remount races). */
+function resolveCommentsForPersist(
+  fromEditor: Comment[] | null | undefined,
+  fromRef: Comment[],
+): Comment[] {
+  if (fromEditor && fromEditor.length > 0) return fromEditor;
+  if (fromRef.length > 0) return fromRef;
+  return fromEditor ?? fromRef;
+}
+
 function buildCloudWorkspacePayload(
   tabs: DocTab[],
   activeId: string,
@@ -401,6 +411,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const tabBuffersRef = useRef<Record<string, ArrayBuffer>>({});
   const tabBodyJsonsRef = useRef<Record<string, Json | null>>({});
   const currentCommentsRef = useRef<Comment[]>([]);
+  /** Controlled comment threads — survives DocxEditor remounts. */
+  const [cloudComments, setCloudComments] = useState<Comment[]>([]);
   /** Monotonic `documents.text_sync_revision` we have applied or authored. */
   const serverBodyRevRef = useRef(0);
   /** True after local edits until a successful `sync_document_body_json` completes. */
@@ -815,8 +827,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       setSaveStatus("error");
       return;
     }
-    const comments = ref.getComments() ?? currentCommentsRef.current;
+    const comments = resolveCommentsForPersist(
+      ref.getComments(),
+      currentCommentsRef.current,
+    );
     currentCommentsRef.current = comments;
+    setCloudComments(comments);
     const bodyJson = bodyJsonWithComments(
       (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
         null) as Json | null,
@@ -958,7 +974,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       historySignificantTimerRef.current = null;
       const ref = editorRef.current;
       if (!ref || trashedAtRef.current) return;
-      const comments = ref.getComments() ?? currentCommentsRef.current;
+      const comments = resolveCommentsForPersist(
+        ref.getComments(),
+        currentCommentsRef.current,
+      );
       const body = bodyJsonWithComments(
         (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
           null) as Json | null,
@@ -975,7 +994,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (document.visibilityState !== "visible" || trashedAtRef.current) return;
       const ref = editorRef.current;
       if (!ref) return;
-      const comments = ref.getComments() ?? currentCommentsRef.current;
+      const comments = resolveCommentsForPersist(
+        ref.getComments(),
+        currentCommentsRef.current,
+      );
       const body = bodyJsonWithComments(
         (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
           null) as Json | null,
@@ -1010,8 +1032,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [cloudDocumentId, user, flushTelemetryPending]);
 
   const snapshotActiveTabBodyJson = useCallback((): Json | null => {
-    const comments =
-      editorRef.current?.getComments() ?? currentCommentsRef.current;
+    const comments = resolveCommentsForPersist(
+      editorRef.current?.getComments(),
+      currentCommentsRef.current,
+    );
     currentCommentsRef.current = comments;
     const body = (snapshotDocumentBodyJson(
       editorRef.current?.getDocument() ?? null,
@@ -1065,8 +1089,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       const local = tabBodyJsonsRef.current[t.id];
       const remote = remoteBodies[t.id];
       if (t.id === activeId) {
-        // Active tab: local only while the user is mid-edit.
-        if (bodyDirtyRef.current && bodyJsonHasEditorContent(local ?? null)) {
+        // Active tab: always prefer local when we have content. Clearing
+        // bodyDirty after doc_body sync used to let a stale remote workspace
+        // tab win here — extension popup then never saw doc-editor edits.
+        if (bodyJsonHasEditorContent(local ?? null)) {
           merged[t.id] = local ?? null;
         } else if (bodyJsonHasEditorContent(remote ?? null)) {
           merged[t.id] = remote ?? null;
@@ -1107,7 +1133,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const ref = editorRef.current;
     if (!ref) return;
     /** Do not require a ProseMirror view — `getDocument()` is enough (matches checkpoint / AI report DB writes). */
-    const comments = ref.getComments() ?? currentCommentsRef.current;
+    const comments = resolveCommentsForPersist(
+      ref.getComments(),
+      currentCommentsRef.current,
+    );
     currentCommentsRef.current = comments;
     const body = bodyJsonWithComments(
       (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
@@ -1136,6 +1165,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       const r = asRevision(rev);
       if (r != null) serverBodyRevRef.current = r;
       bodyDirtyRef.current = false;
+      // Extension reads workspace.tabBodies — flush it with this body now, not
+      // on a later debounce that could lose the race to a stale remote snapshot.
+      if (cloudWorkspaceSaveTimerRef.current) {
+        clearTimeout(cloudWorkspaceSaveTimerRef.current);
+        cloudWorkspaceSaveTimerRef.current = null;
+      }
+      await persistCloudWorkspace();
       if (r != null) {
         try {
           sameOriginDocChannelRef.current?.postMessage({
@@ -1152,7 +1188,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     } finally {
       syncBodyInFlightRef.current = false;
     }
-  }, [cloudDocumentId, user?.id, editorSessionId]);
+  }, [cloudDocumentId, user?.id, editorSessionId, persistCloudWorkspace]);
 
   const loadSyncedBodyDocument = useCallback(
     (doc: Document, textRevision: number, storageRevision?: number | null) => {
@@ -1169,8 +1205,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       bodyDirtyRef.current = false;
       const immediateDoc = cloneDocumentForSeed(doc);
       const seedDoc = cloneDocumentForSeed(doc);
-      currentCommentsRef.current = (doc.package.document.comments ??
+      const seededComments = (doc.package.document.comments ??
         []) as Comment[];
+      currentCommentsRef.current = seededComments;
+      setCloudComments(seededComments);
 
       // Drive the editor like the report: row JSON -> React state -> rendered editor.
       // The imperative load gives an immediate update; the key bump guarantees the
@@ -1658,8 +1696,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
 
         /** Prefer DB JSON (matches AI report); else Storage `.docx`; else IDB draft. */
         if (jsonDoc) {
-          currentCommentsRef.current = (jsonDoc.package.document.comments ??
+          const seededComments = (jsonDoc.package.document.comments ??
             []) as Comment[];
+          currentCommentsRef.current = seededComments;
+          setCloudComments(seededComments);
           tabBodyJsonsRef.current = {
             ...tabBodyJsonsRef.current,
             [tid]: bodyJson,
@@ -1736,24 +1776,25 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [documentTitle, cloudDocumentId, user, cloudHydrated, trashedAt]);
 
   useEffect(() => {
+    const flushForExtension = () => {
+      if (!cloudMode || trashedAtRef.current) return;
+      rememberActiveTabBodyJson();
+      if (plaintextTimerRef.current) {
+        clearTimeout(plaintextTimerRef.current);
+        plaintextTimerRef.current = null;
+      }
+      void runDocumentBodySync();
+      void persistLocalDraft();
+      void runCloudCheckpoint({ recordHistory: "force" });
+    };
     const onHidden = () => {
       if (document.visibilityState !== "hidden") return;
       flushTelemetryPending();
-      if (cloudMode && !trashedAtRef.current) {
-        rememberActiveTabBodyJson();
-        void persistCloudWorkspace();
-        void persistLocalDraft();
-        void runCloudCheckpoint({ recordHistory: "force" });
-      }
+      flushForExtension();
     };
     const onPageHide = () => {
       flushTelemetryPending();
-      if (cloudMode && !trashedAtRef.current) {
-        rememberActiveTabBodyJson();
-        void persistCloudWorkspace();
-        void persistLocalDraft();
-        void runCloudCheckpoint({ recordHistory: "force" });
-      }
+      flushForExtension();
     };
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("pagehide", onPageHide);
@@ -1765,7 +1806,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     cloudMode,
     runCloudCheckpoint,
     persistLocalDraft,
-    persistCloudWorkspace,
+    runDocumentBodySync,
     rememberActiveTabBodyJson,
     flushTelemetryPending,
   ]);
@@ -2004,11 +2045,21 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (cloudMode) bodyDirtyRef.current = true;
       scheduleOutlineRefresh(doc);
       if (cloudMode) {
-        const body = snapshotDocumentBodyJson(doc);
+        // fromProseDoc keeps stale baseDocument.comments; always re-merge the
+        // live React threads so edits don't wipe cards while leaving highlights.
+        const comments = resolveCommentsForPersist(
+          editorRef.current?.getComments(),
+          currentCommentsRef.current,
+        );
+        currentCommentsRef.current = comments;
+        const body = bodyJsonWithComments(
+          snapshotDocumentBodyJson(doc) as Json | null,
+          comments,
+        );
         if (body) {
           tabBodyJsonsRef.current = {
             ...tabBodyJsonsRef.current,
-            [activeIdRef.current]: body as Json,
+            [activeIdRef.current]: body,
           };
           setTabBodyJsons(tabBodyJsonsRef.current);
         }
@@ -2033,7 +2084,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const handleCommentsChange = useCallback(
     (comments: Comment[]) => {
       currentCommentsRef.current = comments;
-      const body = snapshotActiveTabBodyJson();
+      setCloudComments(comments);
+      const body = bodyJsonWithComments(
+        (snapshotDocumentBodyJson(
+          editorRef.current?.getDocument() ?? null,
+        ) ?? null) as Json | null,
+        comments,
+      );
       if (body) {
         tabBodyJsonsRef.current = {
           ...tabBodyJsonsRef.current,
@@ -2044,12 +2101,13 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       if (!cloudMode) return;
       scheduleCloudCheckpoint();
       scheduleCloudWorkspaceSave();
+      schedulePlaintextSync();
     },
     [
       cloudMode,
-      snapshotActiveTabBodyJson,
       scheduleCloudCheckpoint,
       scheduleCloudWorkspaceSave,
+      schedulePlaintextSync,
     ],
   );
 
@@ -2141,6 +2199,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     if (cloudMode) {
       tabBodyJsonsRef.current = { ...tabBodyJsonsRef.current, [id]: blankBody };
       currentCommentsRef.current = [];
+      setCloudComments([]);
       setTabBodyJsons(tabBodyJsonsRef.current);
       setCloudSeedDocument(blankDoc);
       setCloudEditorMountKey((k) => k + 1);
@@ -2170,8 +2229,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         const doc = documentFromSyncedBodyJson(
           tabBodyJsonsRef.current[id] ?? null,
         );
-        currentCommentsRef.current = (doc?.package.document.comments ??
+        const seededComments = (doc?.package.document.comments ??
           []) as Comment[];
+        currentCommentsRef.current = seededComments;
+        setCloudComments(seededComments);
         setTabBuffers((prev) => {
           if (prev[id] === undefined) return prev;
           const next = { ...prev };
@@ -2230,8 +2291,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           const doc = documentFromSyncedBodyJson(
             tabBodyJsonsRef.current[fallbackId] ?? null,
           );
-          currentCommentsRef.current = (doc?.package.document.comments ??
+          const seededComments = (doc?.package.document.comments ??
             []) as Comment[];
+          currentCommentsRef.current = seededComments;
+          setCloudComments(seededComments);
           setTabBuffers((prev) => {
             if (prev[fallbackId] === undefined) return prev;
             const next = { ...prev };
@@ -2355,7 +2418,10 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
           getLiveBody={() => {
             const ref = editorRef.current;
             if (!ref) return null;
-            const comments = ref.getComments() ?? currentCommentsRef.current;
+            const comments = resolveCommentsForPersist(
+              ref.getComments(),
+              currentCommentsRef.current,
+            );
             return bodyJsonWithComments(
               (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
                 null) as Json | null,
@@ -2621,6 +2687,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                       broadcastCursorHint();
                     });
                   }}
+                  comments={cloudComments}
                   onCommentsChange={handleCommentsChange}
                   onSaveAsPdf={handleExportPdf}
                   onDocumentBufferLoaded={handleDocumentBufferLoaded}

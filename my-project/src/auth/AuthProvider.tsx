@@ -109,19 +109,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await loadProfile(currentUser)
   }, [session, loadProfile])
 
-  const handoffSession = useCallback((s: Session | null) => {
-    if (!s?.access_token) {
-      pushSessionToExtension(null)
-      return
-    }
-    pushSessionToExtension({
-      accessToken: s.access_token,
-      refreshToken: s.refresh_token ?? null,
-      expiresAt: s.expires_at ? s.expires_at * 1000 : null,
-      email: s.user?.email ?? null,
-      userId: s.user?.id ?? null,
-    })
-  }, [])
+  const handoffSession = useCallback(
+    (s: Session | null, perms?: FeaturePermissions | null) => {
+      if (!s?.access_token) {
+        pushSessionToExtension(null)
+        return
+      }
+      pushSessionToExtension({
+        accessToken: s.access_token,
+        refreshToken: s.refresh_token ?? null,
+        expiresAt: s.expires_at ? s.expires_at * 1000 : null,
+        email: s.user?.email ?? null,
+        userId: s.user?.id ?? null,
+        featurePermissions: perms ?? null,
+      })
+    },
+    [],
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -148,6 +152,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       subscription.unsubscribe()
     }
   }, [loadProfile, applyProfileRow, handoffSession])
+
+  // Re-push when admin feature toggles finish loading / change.
+  useEffect(() => {
+    if (!session?.access_token || !featurePermissions) return
+    handoffSession(session, featurePermissions)
+  }, [session, featurePermissions, handoffSession])
 
   const signOut = useCallback(async () => {
     pushSessionToExtension(null)

@@ -3,6 +3,8 @@
  * form-field copilot can create/sync documents.
  */
 
+import type { FeaturePermissions } from './featurePermissions'
+
 export const JOCUMENT_AUTH_SESSION = 'doc-editor-auth:session'
 export const JOCUMENT_AUTH_CLEAR = 'doc-editor-auth:clear'
 
@@ -21,6 +23,7 @@ type SessionHandoff = {
   expiresAt?: number | null
   email?: string | null
   userId?: string | null
+  featurePermissions?: FeaturePermissions | null
 }
 
 export function pushSessionToExtension(session: SessionHandoff | null): void {
@@ -41,6 +44,7 @@ export function pushSessionToExtension(session: SessionHandoff | null): void {
     expiresAt: session.expiresAt ?? null,
     email: session.email ?? null,
     userId: session.userId ?? null,
+    featurePermissions: session.featurePermissions ?? null,
     supabaseUrl,
     anonKey,
     appOrigin: window.location.origin,

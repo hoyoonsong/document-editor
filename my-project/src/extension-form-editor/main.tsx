@@ -1,11 +1,28 @@
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Component,
+  StrictMode,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import { EditorContent, useEditor } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
-import { plainTextToHtml } from '../lib/formDocBody'
+import Underline from '@tiptap/extension-underline'
+import {
+  applyFormCommentsToHtml,
+  plainTextToHtml,
+  type FormCommentThread,
+} from '../lib/formDocBody'
+import { DocComment } from '../extensions/docComment'
 import { FormAutofillExtension } from './tiptapAutofillExtension'
-import { FormAgentSidebar, FormAgentErrorBoundary } from './FormAgentSidebar'
 import {
   FormDeletion,
   FormInsertion,
@@ -21,7 +38,92 @@ import {
   plainTextAcceptingChanges,
   rejectChangeByRevision,
 } from './formAgentTools'
+import {
+  canUseAiAgent,
+  canUseAiAutofill,
+  type FeaturePermissions,
+} from '../lib/featurePermissions'
+import {
+  FormSelectionToolbar,
+  type CommentThread,
+} from './FormSelectionToolbar'
+import { FormCommentComposer } from './FormCommentComposer'
+import { FormCommentsSidebar } from './FormCommentsSidebar'
 import './form-editor.css'
+
+const FormAgentSidebarLazy = lazy(async () => {
+  const m = await import('./FormAgentSidebar')
+  return { default: m.FormAgentSidebar }
+})
+
+function postToParent(msg: Record<string, unknown>) {
+  window.parent.postMessage(msg, '*')
+}
+
+class FormShellErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: string | null }
+> {
+  state: { error: string | null } = { error: null }
+
+  static getDerivedStateFromError(err: unknown) {
+    return { error: err instanceof Error ? err.message : String(err) }
+  }
+
+  componentDidCatch(err: unknown, info: ErrorInfo) {
+    console.error('[form-editor]', err, info.componentStack)
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="joc-shell joc-shell-minimal joc-shell-error">
+          <p>Editor failed to load.</p>
+          <p className="joc-hint">{this.state.error.slice(0, 120)}</p>
+          <button
+            type="button"
+            className="joc-btn primary joc-btn-sm"
+            onClick={() => {
+              postToParent({ type: 'JOCUMENT_FORM_RELOAD' })
+              this.setState({ error: null })
+            }}
+          >
+            Reload editor
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+function collectCommentThreads(editor: Editor | null): CommentThread[] {
+  if (!editor) return []
+  const byId = new Map<string, CommentThread>()
+  editor.state.doc.descendants((node) => {
+    if (!node.isText) return
+    for (const mark of node.marks) {
+      if (mark.type.name !== 'docComment') continue
+      const id = String(mark.attrs.id || '')
+      if (!id) continue
+      const quote = node.text || ''
+      const prev = byId.get(id)
+      if (prev) {
+        prev.quote = `${prev.quote}${quote}`
+      } else {
+        byId.set(id, {
+          id,
+          text: String(mark.attrs.text || ''),
+          quote,
+          resolved: mark.attrs.resolved === true,
+          updatedAt:
+            typeof mark.attrs.updatedAt === 'string' ? mark.attrs.updatedAt : null,
+        })
+      }
+    }
+  })
+  return [...byId.values()]
+}
 
 type PageFieldSnapshot = {
   fieldKey: string
@@ -48,10 +150,9 @@ type SessionInfo = {
   signedIn: boolean
   email?: string | null
   appOrigin?: string | null
-}
-
-function postToParent(msg: Record<string, unknown>) {
-  window.parent.postMessage(msg, '*')
+  featurePermissions?: FeaturePermissions | null
+  canUseAiAutofill?: boolean
+  canUseAiAgent?: boolean
 }
 
 async function sendBg<T = unknown>(msg: Record<string, unknown>): Promise<T> {
@@ -98,13 +199,18 @@ function FormEditorApp() {
   const [agentOpen, setAgentOpen] = useState(false)
   const [pendingCount, setPendingCount] = useState(0)
   const [activeChangeIdx, setActiveChangeIdx] = useState(0)
+  const [commentOpen, setCommentOpen] = useState(false)
+  const [commentQuote, setCommentQuote] = useState('')
+  const [comments, setComments] = useState<CommentThread[]>([])
+  const [commentsOpen, setCommentsOpen] = useState(false)
 
   const syncTimer = useRef<number | null>(null)
   const draftTimer = useRef<number | null>(null)
   const docIdRef = useRef<string | null>(null)
   const tabIdRef = useRef<string | null>(null)
   const metaRef = useRef(meta)
-  const editorRef = useRef<import('@tiptap/core').Editor | null>(null)
+  const editorRef = useRef<Editor | null>(null)
+  const canAutofillRef = useRef(true)
 
   useEffect(() => {
     docIdRef.current = docId
@@ -124,6 +230,14 @@ function FormEditorApp() {
     })
   }, [agentOpen])
 
+  useEffect(() => {
+    postToParent({
+      type: 'JOCUMENT_FORM_COMMENTS_LAYOUT',
+      open: commentsOpen,
+      commentsWidth: 240,
+    })
+  }, [commentsOpen])
+
   const refreshSession = useCallback(async () => {
     try {
       const resp = await sendBg<{
@@ -131,14 +245,30 @@ function FormEditorApp() {
         signedIn?: boolean
         email?: string | null
         appOrigin?: string | null
+        featurePermissions?: FeaturePermissions | null
+        canUseAiAutofill?: boolean
+        canUseAiAgent?: boolean
       }>({ type: 'GET_JOCUMENT_SESSION' })
-      setSession({
+      const perms = resp?.featurePermissions ?? null
+      const next: SessionInfo = {
         signedIn: Boolean(resp?.signedIn),
         email: resp?.email ?? null,
         appOrigin: resp?.appOrigin ?? (await resolveAppOriginFallback()),
-      })
+        featurePermissions: perms,
+        canUseAiAutofill:
+          typeof resp?.canUseAiAutofill === 'boolean'
+            ? resp.canUseAiAutofill
+            : canUseAiAutofill(perms),
+        canUseAiAgent:
+          typeof resp?.canUseAiAgent === 'boolean'
+            ? resp.canUseAiAgent
+            : canUseAiAgent(perms),
+      }
+      canAutofillRef.current = Boolean(next.signedIn && next.canUseAiAutofill)
+      setSession(next)
       return Boolean(resp?.signedIn)
     } catch {
+      canAutofillRef.current = false
       setSession({ signedIn: false, appOrigin: await resolveAppOriginFallback() })
       return false
     }
@@ -179,7 +309,7 @@ function FormEditorApp() {
     [],
   )
 
-  const saveLocalDraft = useCallback(async (plain: string) => {
+  const saveLocalDraft = useCallback(async (plain: string, html?: string) => {
     const m = metaRef.current
     if (!m) return
     try {
@@ -187,6 +317,8 @@ function FormEditorApp() {
         type: 'SAVE_FORM_DRAFT',
         fieldKey: m.fieldKey,
         plaintext: plain,
+        html: html ?? editorRef.current?.getHTML() ?? undefined,
+        comments: collectCommentThreads(editorRef.current),
         label: m.label,
         hostname: m.hostname,
         pagePath: m.pagePath,
@@ -242,6 +374,8 @@ function FormEditorApp() {
           pageTitle: m.pageTitle,
           fieldIndex: m.fieldIndex,
           plaintext: plain,
+          html: editorRef.current?.getHTML() ?? undefined,
+          comments: collectCommentThreads(editorRef.current),
           pageFields: m.pageFields,
         })
         if (!resp?.ok) {
@@ -271,7 +405,7 @@ function FormEditorApp() {
     (plain: string) => {
       if (draftTimer.current) window.clearTimeout(draftTimer.current)
       draftTimer.current = window.setTimeout(() => {
-        void saveLocalDraft(plain)
+        void saveLocalDraft(plain, editorRef.current?.getHTML())
       }, 150)
 
       if (syncTimer.current) window.clearTimeout(syncTimer.current)
@@ -330,20 +464,24 @@ function FormEditorApp() {
         heading: { levels: [1, 2, 3] },
         paragraph: false,
       }),
+      Underline,
+      DocComment,
       FormParagraph,
       FormInsertion,
       FormDeletion,
       FormParaIdExtension,
       Placeholder.configure({
-        placeholder: 'Write… gray ghost = Tab to accept (same as Jocument)',
+        placeholder: 'Write… select text for Bold / Italic / Comment',
       }),
       FormAutofillExtension.configure({
         getDocumentId: () => docIdRef.current,
+        isEnabled: () => canAutofillRef.current,
         requestCompletion: async ({ documentId, prefix, suffix }) => {
           const resp = await sendBg<{
             ok?: boolean
             completion?: string | null
             quotaBlocked?: boolean
+            permissionDenied?: boolean
             error?: string
           }>({
             type: 'FORM_AUTOFILL_REQUEST',
@@ -351,6 +489,10 @@ function FormEditorApp() {
             prefix,
             suffix,
           })
+          if (resp?.permissionDenied) {
+            canAutofillRef.current = false
+            return { completion: null, error: resp.error }
+          }
           if (resp?.quotaBlocked) {
             return { completion: null, quotaBlocked: true }
           }
@@ -382,6 +524,7 @@ function FormEditorApp() {
       const list = listPendingChanges(ed)
       setPendingCount(list.length)
       setActiveChangeIdx((i) => (list.length === 0 ? 0 : Math.min(i, list.length - 1)))
+      setComments(collectCommentThreads(ed))
       // Sync host field as if suggestions were accepted (improved draft)
       const plain = plainTextAcceptingChanges(ed)
       postToParent({ type: 'JOCUMENT_FORM_DIRTY', text: plain })
@@ -417,22 +560,40 @@ function FormEditorApp() {
       metaRef.current = nextMeta
       setHint(null)
       setAgentOpen(false)
+      setCommentOpen(false)
+      setComments([])
+      setCommentsOpen(false)
 
       setDocId(null)
       docIdRef.current = null
       setTabId(null)
       tabIdRef.current = null
 
-      let seed = payload.initialText || ''
-      try {
-        const link = await sendBg<{
-          documentId?: string | null
-          tabId?: string | null
-          plaintext?: string | null
-        }>({
-          type: 'GET_FORM_DOC_LINK',
-          fieldKey: payload.fieldKey,
-        })
+      type DocLink = {
+        documentId?: string | null
+        tabId?: string | null
+        plaintext?: string | null
+        html?: string | null
+        comments?: FormCommentThread[] | null
+      }
+
+      const pullLink = async (waitMs = 0): Promise<DocLink | null> => {
+        try {
+          return await sendBg<DocLink>({
+            type: 'GET_FORM_DOC_LINK',
+            fieldKey: payload.fieldKey,
+            waitMs,
+          })
+        } catch {
+          return null
+        }
+      }
+
+      const applyLinkContent = (link: DocLink | null, seedFallback: string) => {
+        let seed = seedFallback
+        let usedCloudText = false
+        let richHtml: string | null = null
+        let cloudComments: FormCommentThread[] = []
         if (link?.documentId) {
           setDocId(link.documentId)
           docIdRef.current = link.documentId
@@ -441,24 +602,58 @@ function FormEditorApp() {
           setTabId(link.tabId)
           tabIdRef.current = link.tabId
         }
-        if (!seed.trim() && typeof link?.plaintext === 'string' && link.plaintext.trim()) {
-          seed = link.plaintext
-          postToParent({ type: 'JOCUMENT_FORM_DIRTY', text: seed })
+        if (typeof link?.html === 'string' && link.html.trim()) {
+          richHtml = link.html
         }
-      } catch {
-        /* ignore */
+        if (typeof link?.plaintext === 'string') {
+          const cloud = link.plaintext
+          // Never replace non-empty form/local text with an empty cloud pull.
+          if (cloud.trim() || !seedFallback.trim()) {
+            seed = cloud
+            usedCloudText = true
+            postToParent({ type: 'JOCUMENT_FORM_DIRTY', text: seed })
+          }
+        }
+        if (Array.isArray(link?.comments)) {
+          cloudComments = link.comments.filter(
+            (c) => c && typeof c.text === 'string' && c.text.trim(),
+          )
+        }
+        if (editor) {
+          let html = payload.isEmail
+            ? `<p>${seed
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')}</p>`
+            : usedCloudText && richHtml
+              ? richHtml
+              : plainTextToHtml(seed)
+          if (!payload.isEmail && cloudComments.length > 0) {
+            html = applyFormCommentsToHtml(
+              usedCloudText && richHtml ? richHtml : plainTextToHtml(seed),
+              cloudComments,
+            )
+          }
+          const prevPlain = plainTextAcceptingChanges(editor)
+          const nextPlain = seed
+          // Skip no-op reloads so a late retry doesn't clobber in-popup typing.
+          if (
+            prevPlain !== nextPlain ||
+            (cloudComments.length > 0 &&
+              collectCommentThreads(editor).length !== cloudComments.length)
+          ) {
+            editor.commands.setContent(html, { emitUpdate: false })
+            const threads = collectCommentThreads(editor)
+            setComments(threads)
+            if (threads.some((t) => !t.resolved)) setCommentsOpen(true)
+          }
+        }
+        return seed
       }
 
-      if (editor) {
-        const html = payload.isEmail
-          ? `<p>${seed
-              .replace(/&/g, '&amp;')
-              .replace(/</g, '&lt;')
-              .replace(/>/g, '&gt;')}</p>`
-          : plainTextToHtml(seed)
-        editor.commands.setContent(html, { emitUpdate: false })
-        requestAnimationFrame(() => editor.commands.focus('end'))
-      }
+      const formSeed = payload.initialText || ''
+      let seed = applyLinkContent(await pullLink(0), formSeed)
+      requestAnimationFrame(() => editor?.commands.focus('end'))
 
       const signedIn = await refreshSession()
       if (signedIn) {
@@ -470,12 +665,24 @@ function FormEditorApp() {
           pageTitle,
           fieldIndex,
         )
-        // Always sync — including empty fields — so blank ## sections exist
-        // and pageFields can land the rest of the form in this tab.
-        if (id) syncPlain(seed)
+        // Sync current seed — but never push an empty wipe when the form field
+        // still has text (bad cloud section match).
+        if (id && (seed.trim() || !formSeed.trim())) syncPlain(seed)
         if (id && editor && seed.trim().length >= 10) {
           editor.commands.focus('end')
           editor.view.dispatch(editor.state.tr.setMeta('formCopilotNudge', true))
+        }
+        // Second pull after a short wait — catches doc-editor flushes that were
+        // still in flight when the popup opened.
+        if (id) {
+          const retry = await pullLink(400)
+          if (retry) {
+            const next = applyLinkContent(retry, seed)
+            if (next !== seed && next.trim()) {
+              seed = next
+              syncPlain(seed)
+            }
+          }
         }
       } else if (seed.length > 0) {
         void saveLocalDraft(seed)
@@ -496,6 +703,15 @@ function FormEditorApp() {
     void refreshSession()
     return () => window.removeEventListener('message', onMessage)
   }, [applyInit, refreshSession])
+
+  // Close agent if admin disables it while open.
+  useEffect(() => {
+    if (session.signedIn && session.canUseAiAgent === false && agentOpen) {
+      setAgentOpen(false)
+      setHint('AI agent is disabled for your account')
+      window.setTimeout(() => setHint(null), 3500)
+    }
+  }, [session.signedIn, session.canUseAiAgent, agentOpen])
 
   const plainNow = () => {
     if (!editor) return ''
@@ -612,6 +828,9 @@ function FormEditorApp() {
     await openAppUrl(path)
   }
 
+  const agentAllowed = !session.signedIn || session.canUseAiAgent !== false
+  const autofillAllowed = !session.signedIn || session.canUseAiAutofill !== false
+
   const toggleAgent = (e?: { stopPropagation?: () => void; preventDefault?: () => void }) => {
     e?.preventDefault?.()
     e?.stopPropagation?.()
@@ -642,12 +861,116 @@ function FormEditorApp() {
     void openAppUrl('/login')
   }
 
+  const openCommentComposer = () => {
+    if (!editor) return
+    const { from, to, empty } = editor.state.selection
+    if (empty) {
+      setHint('Select text to comment')
+      window.setTimeout(() => setHint(null), 2000)
+      return
+    }
+    setCommentQuote(editor.state.doc.textBetween(from, to, ' '))
+    setCommentOpen(true)
+  }
+
+  const applyComment = (text: string) => {
+    if (!editor) return
+    const { from, to, empty } = editor.state.selection
+    if (empty) return
+    const id =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `c-${Date.now()}`
+    editor
+      .chain()
+      .focus()
+      .setTextSelection({ from, to })
+      .setMark('docComment', {
+        id,
+        text,
+        resolved: false,
+        updatedAt: new Date().toISOString(),
+      })
+      .run()
+    setComments(collectCommentThreads(editor))
+    setCommentsOpen(true)
+    setHint('Comment added')
+    window.setTimeout(() => setHint(null), 2000)
+  }
+
+  const focusComment = (id: string) => {
+    if (!editor) return
+    let found: { from: number; to: number } | null = null
+    editor.state.doc.descendants((node, pos) => {
+      if (found || !node.isText) return
+      const mark = node.marks.find(
+        (m) => m.type.name === 'docComment' && String(m.attrs.id) === id,
+      )
+      if (!mark) return
+      found = { from: pos, to: pos + node.nodeSize }
+    })
+    if (!found) return
+    editor.chain().focus().setTextSelection(found).run()
+  }
+
+  const resolveComment = (id: string) => {
+    if (!editor) return
+    const cmds = editor.commands as typeof editor.commands & {
+      setDocCommentResolved?: (id: string, resolved: boolean) => boolean
+    }
+    cmds.setDocCommentResolved?.(id, true)
+    setComments(collectCommentThreads(editor))
+  }
+
+  const deleteComment = (id: string) => {
+    if (!editor) return
+    const { tr } = editor.state
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.isText) return
+      const mark = node.marks.find(
+        (m) => m.type.name === 'docComment' && String(m.attrs.id) === id,
+      )
+      if (!mark) return
+      tr.removeMark(pos, pos + node.nodeSize, mark.type)
+    })
+    if (tr.docChanged) editor.view.dispatch(tr)
+    setComments(collectCommentThreads(editor))
+  }
+
+  const shellClass = [
+    'joc-shell',
+    'joc-shell-minimal',
+    commentsOpen ? 'joc-shell--comments' : '',
+    agentOpen ? 'joc-shell--agent' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
   return (
-    <div className={`joc-shell joc-shell-minimal${agentOpen ? ' joc-shell--agent' : ''}`}>
+    <div className={shellClass}>
+      {commentsOpen ? (
+        <FormCommentsSidebar
+          comments={comments}
+          onFocus={focusComment}
+          onResolve={resolveComment}
+          onDelete={deleteComment}
+          onClose={() => setCommentsOpen(false)}
+        />
+      ) : null}
+
       <div className="joc-editor-col">
         <main className="joc-main">
           <EditorContent editor={editor} />
+          <FormSelectionToolbar editor={editor} onComment={openCommentComposer} />
         </main>
+
+        <FormCommentComposer
+          key={commentOpen ? commentQuote : 'closed'}
+          open={commentOpen}
+          quote={commentQuote}
+          onApply={applyComment}
+          onClose={() => setCommentOpen(false)}
+        />
 
         {pendingCount > 0 ? (
           <div className="joc-tc-bar">
@@ -698,16 +1021,43 @@ function FormEditorApp() {
           <div className="joc-footer-left">
             <button
               type="button"
-              className={`joc-btn ghost joc-btn-sm${agentOpen ? ' joc-btn-active' : ''}`}
-              title="Open agent beside this field"
-              onMouseDown={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-              }}
-              onClick={(e) => toggleAgent(e)}
+              className={`joc-btn ghost joc-btn-sm${commentsOpen ? ' joc-btn-active' : ''}`}
+              title="Comments beside this field"
+              onClick={() => setCommentsOpen((o) => !o)}
             >
-              Agent
+              {comments.filter((c) => !c.resolved).length > 0
+                ? `Comments (${comments.filter((c) => !c.resolved).length})`
+                : 'Comments'}
             </button>
+            {agentAllowed ? (
+              <button
+                type="button"
+                className={`joc-btn ghost joc-btn-sm${agentOpen ? ' joc-btn-active' : ''}`}
+                title="Open agent beside this field"
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                }}
+                onClick={(e) => toggleAgent(e)}
+              >
+                Agent
+              </button>
+            ) : (
+              <span
+                className="joc-hint"
+                title="Your admin disabled AI agent for this account"
+              >
+                Agent off
+              </span>
+            )}
+            {session.signedIn && !autofillAllowed ? (
+              <span
+                className="joc-hint"
+                title="Your admin disabled AI autofill for this account"
+              >
+                Autofill off
+              </span>
+            ) : null}
             {hint && <span className="joc-hint">{hint}</span>}
           </div>
           <div className="joc-footer-right">
@@ -722,13 +1072,14 @@ function FormEditorApp() {
       </div>
 
       {agentOpen ? (
-        <FormAgentErrorBoundary
-          onError={(msg) => {
-            setHint(`Agent error: ${msg.slice(0, 40)}`)
-            window.setTimeout(() => setHint(null), 4000)
-          }}
+        <Suspense
+          fallback={
+            <aside className="joc-agent-sidebar" aria-label="AI Chatbot">
+              <p className="joc-agent-sidebar__empty">Loading agent…</p>
+            </aside>
+          }
         >
-          <FormAgentSidebar
+          <FormAgentSidebarLazy
             documentId={docId}
             workspaceTabId={tabId}
             fieldLabel={meta?.label || 'Form field'}
@@ -758,7 +1109,7 @@ function FormEditorApp() {
             onRequestSignIn={requestSignIn}
             sendBg={sendBg}
           />
-        </FormAgentErrorBoundary>
+        </Suspense>
       ) : null}
     </div>
   )
@@ -768,7 +1119,9 @@ const root = document.getElementById('root')
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <FormEditorApp />
+      <FormShellErrorBoundary>
+        <FormEditorApp />
+      </FormShellErrorBoundary>
     </StrictMode>,
   )
 }

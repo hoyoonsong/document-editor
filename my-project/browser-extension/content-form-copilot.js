@@ -46,12 +46,20 @@
   /** Cursor-style agent sidebar attached to the right of the editor panel. */
   let agentSidebarOpen = false
   let agentSidebarWidth = 280
+  /** Comments rail attached to the left of the editor panel. */
+  let commentsSidebarOpen = false
+  let commentsSidebarWidth = 240
   /** Ignore outside-clicks briefly after open/resize so layout shifts don't dismiss the panel. */
   let suppressOutsideCloseUntil = 0
   /** @type {HTMLElement | null} */
   let spacerEl = null
   /** @type {Element | null} */
   let spacerAnchor = null
+  /** True after the form-editor iframe posts JOCUMENT_FORM_READY. */
+  let frameReady = false
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let frameReadyWatchdog = null
+  let frameRecreateAttempts = 0
 
   function bumpOutsideCloseSuppress(ms = 800) {
     suppressOutsideCloseUntil = Date.now() + ms
@@ -774,13 +782,9 @@
     spacerEl.style.height = `${overflow}px`
   }
 
-  function ensurePanel() {
-    let host = document.getElementById(PANEL_HOST_ID)
-    if (host) return host
-
-    let editorUrl = ''
+  function editorPageUrl() {
     try {
-      editorUrl = chrome.runtime.getURL('form-editor.html')
+      return chrome.runtime.getURL('form-editor.html')
     } catch (err) {
       console.error(
         '[jocument-form-copilot] extension context invalidated — reload the extension and refresh this tab',
@@ -788,6 +792,78 @@
       )
       throw err
     }
+  }
+
+  function clearFrameReadyWatchdog() {
+    if (frameReadyWatchdog) {
+      clearTimeout(frameReadyWatchdog)
+      frameReadyWatchdog = null
+    }
+  }
+
+  function armFrameReadyWatchdog() {
+    clearFrameReadyWatchdog()
+    frameReadyWatchdog = setTimeout(() => {
+      if (frameReady || !panelTarget) return
+      if (frameRecreateAttempts >= 2) {
+        console.error(
+          '[jocument-form-copilot] form editor failed to load — reload the extension and refresh this tab',
+        )
+        return
+      }
+      frameRecreateAttempts += 1
+      console.warn(
+        '[jocument-form-copilot] form editor not ready — recreating iframe',
+        frameRecreateAttempts,
+      )
+      const host = document.getElementById(PANEL_HOST_ID)
+      if (host) mountEditorFrame(host, { force: true })
+    }, 2800)
+  }
+
+  /** Mount (or remount) the form-editor iframe — recovers from blank/crashed pages. */
+  function mountEditorFrame(host, { force = false } = {}) {
+    const existing = host.querySelector('#jocument-form-editor-frame')
+    if (existing && !force && frameReady) return existing
+
+    if (existing) existing.remove()
+    frameReady = false
+
+    const frame = document.createElement('iframe')
+    frame.id = 'jocument-form-editor-frame'
+    frame.title = 'Jocument form editor'
+    frame.allow = 'clipboard-write'
+    frame.style.cssText =
+      'flex:1;width:100%;border:0;background:#fbfaf7;min-height:0;'
+    // Cache-bust so a reloaded extension doesn't keep a dead document.
+    frame.src = `${editorPageUrl()}?v=${Date.now()}`
+    frame.addEventListener('load', () => {
+      let href = ''
+      try {
+        href = frame.contentWindow?.location?.href || ''
+      } catch {
+        href = ''
+      }
+      if (href.startsWith('chrome-error://')) {
+        if (frameRecreateAttempts < 2) {
+          frameRecreateAttempts += 1
+          mountEditorFrame(host, { force: true })
+        }
+        return
+      }
+      postInitToFrame()
+      armFrameReadyWatchdog()
+    })
+
+    const handle = host.querySelector('[data-jocument-resize]')
+    if (handle) host.insertBefore(frame, handle)
+    else host.appendChild(frame)
+    return frame
+  }
+
+  function ensurePanel() {
+    let host = document.getElementById(PANEL_HOST_ID)
+    if (host) return host
 
     host = document.createElement('div')
     host.id = PANEL_HOST_ID
@@ -797,16 +873,9 @@
       'background:#fbfaf7;border:1px solid #d9d3c8;border-radius:10px;' +
       'box-shadow:0 12px 40px rgba(15,23,42,0.2);overflow:hidden;min-width:200px;min-height:120px;'
 
-    const frame = document.createElement('iframe')
-    frame.id = 'jocument-form-editor-frame'
-    frame.title = 'Jocument form editor'
-    frame.allow = 'clipboard-write'
-    frame.style.cssText = 'flex:1;width:100%;border:0;background:#fbfaf7;min-height:0;'
-    frame.src = editorUrl
-    frame.addEventListener('load', () => postInitToFrame())
-
     const handle = document.createElement('div')
     handle.setAttribute(HOST_ATTR, '1')
+    handle.setAttribute('data-jocument-resize', '1')
     handle.title = 'Drag to resize'
     handle.style.cssText =
       'position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;' +
@@ -817,26 +886,30 @@
       e.preventDefault()
       e.stopPropagation()
       const rect = host.getBoundingClientRect()
-      const agentExtra = agentSidebarOpen ? agentSidebarWidth : 0
+      const sideExtra =
+        (agentSidebarOpen ? agentSidebarWidth : 0) +
+        (commentsSidebarOpen ? commentsSidebarWidth : 0)
       resizeState = {
         startX: e.clientX,
         startY: e.clientY,
-        startW: Math.max(200, rect.width - agentExtra),
+        startW: Math.max(200, rect.width - sideExtra),
         startH: rect.height,
       }
       handle.setPointerCapture?.(e.pointerId)
     })
 
-    host.appendChild(frame)
     host.appendChild(handle)
     ;(document.documentElement || document.body).appendChild(host)
+    mountEditorFrame(host, { force: true })
 
     window.addEventListener('pointermove', (e) => {
       if (!resizeState || !panelTarget) return
       const dw = e.clientX - resizeState.startX
       const dh = e.clientY - resizeState.startY
-      const agentExtra = agentSidebarOpen ? agentSidebarWidth : 0
-      const maxW = window.innerWidth - 16 - agentExtra
+      const sideExtra =
+        (agentSidebarOpen ? agentSidebarWidth : 0) +
+        (commentsSidebarOpen ? commentsSidebarWidth : 0)
+      const maxW = window.innerWidth - 16 - sideExtra
       const maxH = window.innerHeight - 16
       panelSize.w = Math.min(maxW, Math.max(200, resizeState.startW + dw))
       panelSize.h = Math.min(maxH, Math.max(120, resizeState.startH + dh))
@@ -875,21 +948,25 @@
     const rect = field.getBoundingClientRect()
     const margin = 8
     const agentExtra = agentSidebarOpen ? agentSidebarWidth : 0
+    const commentsExtra = commentsSidebarOpen ? commentsSidebarWidth : 0
+    const sideExtra = agentExtra + commentsExtra
     // Hug the field — only grow if user resized or email compose needs room
     let editorW = panelSize.w || rect.width
     let height = panelSize.h || Math.max(rect.height, 120)
-    // Widen for agent; keep height stable to avoid huge spacer/layout thrash on the host form
-    if (agentSidebarOpen) {
+    // Widen for sidebars; keep height stable to avoid huge spacer/layout thrash
+    if (agentSidebarOpen || commentsSidebarOpen) {
       height = Math.max(height, Math.min(panelSize.h || 280, 360))
     }
     editorW = Math.min(
-      window.innerWidth - margin * 2 - agentExtra,
+      window.innerWidth - margin * 2 - sideExtra,
       Math.max(200, editorW),
     )
-    let width = editorW + agentExtra
+    let width = editorW + sideExtra
     height = Math.min(window.innerHeight - margin * 2, Math.max(120, height))
 
-    let left = rect.left
+    // Comments rail sits to the left of the editor; shift host left so the
+    // editor column still hugs the field.
+    let left = rect.left - commentsExtra
     let top = rect.top
     if (left + width > window.innerWidth - margin) {
       left = Math.max(margin, window.innerWidth - width - margin)
@@ -984,18 +1061,23 @@
     panelTarget = { field, fieldKey, isEmail, label }
     dirtyCloseText = readFieldText(field)
     agentSidebarOpen = false
+    commentsSidebarOpen = false
     // Long enough to cover Google Forms' post-click focus/layout churn.
     bumpOutsideCloseSuppress(1200)
 
     panelSize = defaultPanelSize(field)
 
-    ensurePanel()
+    const host = ensurePanel()
+    // Always remount when opening — avoids blank/crashed iframes after extension reload.
+    mountEditorFrame(host, { force: true })
+    frameRecreateAttempts = 0
     coverField(field)
     hideOtherBadges(null)
     const badge = badgeByField.get(field)
     if (badge) badge.style.display = 'none'
     positionPanel(field)
     postInitToFrame()
+    armFrameReadyWatchdog()
   }
 
   function fieldIndexOnPage(el) {
@@ -1040,6 +1122,7 @@
     panelTarget = null
     dirtyCloseText = null
     agentSidebarOpen = false
+    commentsSidebarOpen = false
     if (field) showBadgeFor(field)
     else if (activeField) showBadgeFor(activeField)
   }
@@ -1142,7 +1225,20 @@
     if (!data || typeof data !== 'object') return
 
     if (data.type === 'JOCUMENT_FORM_READY') {
+      frameReady = true
+      frameRecreateAttempts = 0
+      clearFrameReadyWatchdog()
       postInitToFrame()
+      return
+    }
+
+    if (data.type === 'JOCUMENT_FORM_RELOAD') {
+      const host = document.getElementById(PANEL_HOST_ID)
+      if (host && panelTarget) {
+        frameRecreateAttempts = 0
+        mountEditorFrame(host, { force: true })
+        armFrameReadyWatchdog()
+      }
       return
     }
 
@@ -1173,6 +1269,16 @@
       agentSidebarOpen = Boolean(data.open)
       if (typeof data.agentWidth === 'number' && data.agentWidth > 120) {
         agentSidebarWidth = Math.min(420, Math.max(200, data.agentWidth))
+      }
+      bumpOutsideCloseSuppress(900)
+      if (panelTarget) positionPanel(panelTarget.field)
+      return
+    }
+
+    if (data.type === 'JOCUMENT_FORM_COMMENTS_LAYOUT') {
+      commentsSidebarOpen = Boolean(data.open)
+      if (typeof data.commentsWidth === 'number' && data.commentsWidth > 120) {
+        commentsSidebarWidth = Math.min(360, Math.max(180, data.commentsWidth))
       }
       bumpOutsideCloseSuppress(900)
       if (panelTarget) positionPanel(panelTarget.field)

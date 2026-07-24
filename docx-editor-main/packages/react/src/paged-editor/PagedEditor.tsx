@@ -1270,6 +1270,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const onDocumentChangeRef = useRef(onDocumentChange);
     const onReadyRef = useRef(onReady);
     const onRenderedDomContextReadyRef = useRef(onRenderedDomContextReady);
+    const onAnchorPositionsChangeRef = useRef(onAnchorPositionsChange);
     // Last PM state we invoked onSelectionChange for. updateSelectionOverlay
     // runs from ResizeObserver / layout / font-load paths too, not only on real
     // state changes — firing the callback in those cases caused the sidebar
@@ -1283,6 +1284,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     onDocumentChangeRef.current = onDocumentChange;
     onReadyRef.current = onReady;
     onRenderedDomContextReadyRef.current = onRenderedDomContextReady;
+    onAnchorPositionsChangeRef.current = onAnchorPositionsChange;
 
     // State
     const [layout, setLayout] = useState<Layout | null>(null);
@@ -1783,10 +1785,12 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               console.warn(`[PagedEditor] renderPages took ${Math.round(stepTime)}ms`);
             }
 
-            // Create and expose RenderedDomContext after DOM is painted
-            if (onRenderedDomContextReady) {
+            // Create and expose RenderedDomContext after DOM is painted.
+            // Call via ref so unstable parent lambdas don't retrigger this pipeline.
+            const onDomReady = onRenderedDomContextReadyRef.current;
+            if (onDomReady && pagesContainerRef.current) {
               const domContext = createRenderedDomContext(pagesContainerRef.current, zoom);
-              onRenderedDomContextReady(domContext);
+              onDomReady(domContext);
             }
           } else {
             pendingScrollRestoreRef.current = null;
@@ -1795,7 +1799,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
 
           // Compute anchor Y positions for comments sidebar (works without DOM queries).
           // Only runs when the sidebar callback is registered.
-          if (onAnchorPositionsChange) {
+          const onAnchors = onAnchorPositionsChangeRef.current;
+          if (onAnchors) {
             const positions = computeAnchorPositions(
               hiddenPMRef.current?.getView() ?? null,
               newLayout,
@@ -1803,7 +1808,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               newMeasures,
               pageGap
             );
-            onAnchorPositionsChange(positions);
+            onAnchors(positions);
           }
 
           applyPendingIncrementalScrollSnapshot(false);
@@ -1840,7 +1845,6 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
         firstPageFooterContent,
         sectionProperties,
         finalSectionProperties,
-        onRenderedDomContextReady,
         document,
         resolvedCommentIds,
         getScrollContainer,

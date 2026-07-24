@@ -1421,7 +1421,31 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   const { entries: trackedChanges } = useTrackedChanges(pmState);
   const [anchorPositions, setAnchorPositions] =
     useState<Map<string, number>>(EMPTY_ANCHOR_POSITIONS);
-  // No separate state needed — pluginRenderedDomContext comes from PluginHost
+  // PagedEditor reports painted-page DOM here. PluginHost can inject the same
+  // context, but DocxEditorApp (and other hosts) often skip PluginHost — without
+  // a local copy, sidebar DOM fallbacks never run and extension comments stick
+  // to the top until a full refresh.
+  const [localRenderedDomContext, setLocalRenderedDomContext] =
+    useState<RenderedDomContext | null>(null);
+  const sidebarRenderedDomContext =
+    pluginRenderedDomContext ?? localRenderedDomContext;
+  const onRenderedDomContextReadyPropRef = useRef(onRenderedDomContextReady);
+  onRenderedDomContextReadyPropRef.current = onRenderedDomContextReady;
+  const localRenderedDomContextRef = useRef(localRenderedDomContext);
+  localRenderedDomContextRef.current = localRenderedDomContext;
+  // Stable callback — PagedEditor's layout pipeline lists this in useCallback
+  // deps; an inline lambda retriggered layout → setState → max update depth.
+  const handleRenderedDomContextReady = useCallback((ctx: RenderedDomContext) => {
+    const prev = localRenderedDomContextRef.current;
+    if (
+      !prev ||
+      prev.pagesContainer !== ctx.pagesContainer ||
+      prev.zoom !== ctx.zoom
+    ) {
+      setLocalRenderedDomContext(ctx);
+    }
+    onRenderedDomContextReadyPropRef.current?.(ctx);
+  }, []);
 
   const [isAddingComment, setIsAddingComment] = useState(false);
   const [commentSelectionRange, setCommentSelectionRange] = useState<{
@@ -1832,9 +1856,11 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     commentsLoadedRef.current = false;
     trackedChangesLoadedRef.current = false;
     // In controlled mode the host owns `comments` (e.g. cloud workspace_json).
-    // Clearing here would call onCommentsChange([]) and wipe persisted threads.
+    // In uncontrolled mode clear quietly — do NOT call onCommentsChange([]) via
+    // setComments, or hosts persist an empty wipe before re-seed runs.
     if (!isControlledComments) {
-      setComments([]);
+      commentsRef.current = [];
+      setInternalComments([]);
       setShowCommentsSidebar(false);
     }
     setHeadingInfos([]);
@@ -1844,12 +1870,13 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     setFloatingCommentBtn(null);
     setHfEditPosition(null);
     setAnchorPositions(EMPTY_ANCHOR_POSITIONS);
+    setLocalRenderedDomContext(null);
     findReplace.setMatches([], 0);
     if (cleanOrphanedCommentsTimerRef.current) {
       clearTimeout(cleanOrphanedCommentsTimerRef.current);
       cleanOrphanedCommentsTimerRef.current = null;
     }
-  }, [findReplace.setMatches, setComments, isControlledComments]);
+  }, [findReplace.setMatches, isControlledComments]);
 
   useEffect(() => {
     if (comments.length > 0 || trackedChanges.length > 0) {
@@ -1862,12 +1889,33 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     (doc: Document) => {
       resetForNewDocument();
       history.reset(doc);
+      // history.reset often keeps the same document ref, so the commentsLoadedRef
+      // effect may not re-run — re-seed threads here after the quiet reset.
+      if (!isControlledComments) {
+        const bodyComments = doc.package?.document?.comments;
+        if (bodyComments && bodyComments.length > 0) {
+          setComments(bodyComments);
+          setShowCommentsSidebar(true);
+          let maxId = bodyComments.reduce((max, c) => Math.max(max, c.id), 0);
+          if (maxId >= nextCommentId) nextCommentId = maxId + 1;
+        }
+        commentsLoadedRef.current = true;
+      }
       setState((prev) => ({ ...prev, isLoading: false, parseError: null }));
       loadDocumentFonts(doc).catch((err) => {
         console.warn('Failed to load document fonts:', err);
       });
+      // resetForNewDocument clears anchorPositions + renderedDomContext. Cloud/
+      // synced docs often share empty package.properties, so HiddenPM skips
+      // updateState and layout never re-runs — comment cards stay stuck at y=0.
+      // Force a relayout after paint to recompute anchors.
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          pagedEditorRef.current?.relayout();
+        });
+      });
     },
-    [resetForNewDocument, history]
+    [resetForNewDocument, history, isControlledComments, setComments]
   );
 
   // Load a DOCX buffer (used by ref method and internally)
@@ -1902,6 +1950,22 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
 
     if (!documentBuffer) {
       if (initialDocument) {
+        // On remount (tab switch), history is already seeded with this exact
+        // document and HiddenPM/PagedEditor already laid it out. Calling
+        // loadParsedDocument here wipes comment anchors + DOM context; with
+        // empty package.properties identity ("--"), layout never comes back
+        // and sidebar cards stack at the top until a full refresh.
+        if (historyStateRef.current === initialDocument) {
+          setState((prev) =>
+            prev.isLoading || prev.parseError
+              ? { ...prev, isLoading: false, parseError: null }
+              : prev
+          );
+          loadDocumentFonts(initialDocument).catch((err) => {
+            console.warn('Failed to load document fonts:', err);
+          });
+          return;
+        }
         loadParsedDocument(initialDocument);
       }
       return;
@@ -4887,6 +4951,24 @@ body { background: white; }
     []
   );
 
+  // First PM pos per comment mark — sidebar DOM fallback when layout anchors miss.
+  const commentPmPosById = useMemo(() => {
+    const map = new Map<number, number>();
+    if (!pmState) return map;
+    const commentType = pmState.schema.marks.comment;
+    if (!commentType) return map;
+    pmState.doc.descendants((node, pos) => {
+      if (!node.isText) return;
+      for (const mark of node.marks) {
+        if (mark.type !== commentType) continue;
+        const id = Number(mark.attrs.commentId);
+        if (!Number.isFinite(id) || map.has(id)) continue;
+        map.set(id, pos);
+      }
+    });
+    return map;
+  }, [pmState]);
+
   const commentSidebarItems = useCommentSidebarItems({
     comments,
     trackedChanges,
@@ -4895,6 +4977,7 @@ body { background: white; }
     addCommentYPosition,
     canReviewTrackedChanges,
     reviewAuthorName: author,
+    commentPmPosById,
   });
 
   const showCommentSidebarItems =
@@ -5402,7 +5485,7 @@ body { background: white; }
                           if (view) setPmState(view.state);
                           if (view) onEditorViewReady?.(view);
                         }}
-                        onRenderedDomContextReady={onRenderedDomContextReady}
+                        onRenderedDomContextReady={handleRenderedDomContextReady}
                         pluginOverlays={pluginOverlays}
                         onHyperlinkClick={handleHyperlinkClick}
                         onContextMenu={handleContextMenu}
@@ -5421,7 +5504,7 @@ body { background: white; }
                               <UnifiedSidebar
                                 items={allSidebarItems}
                                 anchorPositions={anchorPositions}
-                                renderedDomContext={pluginRenderedDomContext ?? null}
+                                renderedDomContext={sidebarRenderedDomContext}
                                 pageWidth={pageWidthPx}
                                 zoom={state.zoom}
                                 editorContainerRef={scrollContainerRef}

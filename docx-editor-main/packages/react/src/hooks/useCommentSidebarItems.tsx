@@ -30,6 +30,12 @@ export interface UseCommentSidebarItemsProps {
   canReviewTrackedChanges?: boolean;
   /** Current user display name — used to block self-approval of suggestions. */
   reviewAuthorName?: string;
+  /**
+   * First PM position of each comment mark (`commentId → from`).
+   * Required for DOM fallback when layout anchorPositions miss — without this,
+   * cards used `anchorPos: 0` and stuck to the top of the sidebar.
+   */
+  commentPmPosById?: Map<number, number>;
 }
 
 export function useCommentSidebarItems({
@@ -41,6 +47,7 @@ export function useCommentSidebarItems({
   addCommentYPosition = null,
   canReviewTrackedChanges = true,
   reviewAuthorName,
+  commentPmPosById,
 }: UseCommentSidebarItemsProps): ReactSidebarItem[] {
   // Top-level unresolved threads only (resolved cards are hidden).
   const visibleComments = useMemo(() => {
@@ -92,9 +99,12 @@ export function useCommentSidebarItems({
     // Comment cards — resolved render as icon when collapsed, full card when expanded
     visibleComments.forEach((comment, commentIdx) => {
       const replies = repliesByParent.get(comment.id) ?? [];
+      const pmFrom = commentPmPosById?.get(comment.id);
       items.push({
         id: `comment-${comment.id}-${commentIdx}`,
-        anchorPos: 0,
+        // Real PM pos (like tracked changes). Never hardcode 0 — that pins the
+        // card to the first character when layout anchors briefly miss.
+        anchorPos: pmFrom != null && pmFrom > 0 ? pmFrom : -1,
         anchorKey: `comment-${comment.id}`,
         priority: 0,
         estimatedHeight: comment.done ? 72 : 80,
@@ -151,5 +161,6 @@ export function useCommentSidebarItems({
     addCommentYPosition,
     canReviewTrackedChanges,
     reviewAuthorName,
+    commentPmPosById,
   ]);
 }

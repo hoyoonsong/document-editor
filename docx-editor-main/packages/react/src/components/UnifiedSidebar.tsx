@@ -48,8 +48,12 @@ export function UnifiedSidebar({
   expandedItemRef.current = expandedItem;
 
   const [initialPositionsDone, setInitialPositionsDone] = useState(false);
+  /** After layout settle, allow stacking comment cards that never got an anchor. */
+  const [allowUnanchoredFallback, setAllowUnanchoredFallback] = useState(false);
   const cardHeightsRef = useRef<Map<string, number>>(new Map());
   const lastKnownRef = useRef<Map<string, number>>(new Map());
+  /** Only lastKnown entries from real anchors — never orphan-stack Ys. */
+  const lastKnownAnchoredRef = useRef<Set<string>>(new Set());
   const knownCardsRef = useRef<Set<string>>(new Set());
   const sidebarRef = useRef<HTMLDivElement>(null);
   const cardElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -59,6 +63,16 @@ export function UnifiedSidebar({
   const [positionVersion, setPositionVersion] = useState(0);
   const [containerWidth, setContainerWidth] = useState(0);
 
+  // Reset caches when the comment/anchor set changes (tab switch keeps length
+  // the same but swaps ids — length-only deps missed that).
+  const itemAnchorKey = useMemo(
+    () =>
+      items
+        .map((i) => `${i.id}:${i.anchorKey ?? ''}:${i.anchorPos}`)
+        .join('|'),
+    [items]
+  );
+
   const resolved = useMemo(
     () =>
       resolveItemPositions(
@@ -67,13 +81,30 @@ export function UnifiedSidebar({
         renderedDomContext,
         zoom,
         cardHeightsRef.current,
-        lastKnownRef.current
+        lastKnownRef.current,
+        { allowUnanchoredFallback },
+        lastKnownAnchoredRef.current
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, anchorPositions, renderedDomContext, zoom, positionVersion]
+    [
+      items,
+      itemAnchorKey,
+      anchorPositions,
+      renderedDomContext,
+      zoom,
+      positionVersion,
+      allowUnanchoredFallback,
+    ]
   );
 
   const hasPositions = resolved.length > 0;
+  const anchoredIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of resolved) {
+      if (r.anchored) set.add(r.item.id);
+    }
+    return set;
+  }, [resolved]);
 
   const contentMinHeight = useMemo(() => {
     if (resolved.length === 0) return 0;
@@ -124,20 +155,95 @@ export function UnifiedSidebar({
     if (changed) setPositionVersion((v) => v + 1);
   }, []);
 
-  // Items added/removed (incl. programmatic add via agent ref). The ref
-  // callback captures heights only on mount, so re-measure once they've
-  // committed (rAF) and again after layout settles (400ms).
+  // Items / tab body changed — wipe caches so stacked fallback from the previous
+  // tab cannot pin cards to the top after a section switch.
   useEffect(() => {
+    lastKnownRef.current.clear();
+    lastKnownAnchoredRef.current.clear();
+    knownCardsRef.current.clear();
+    setAllowUnanchoredFallback(false);
+    setInitialPositionsDone(false);
     const raf = requestAnimationFrame(remeasureAll);
-    const timerFull = setTimeout(() => {
+    const timers = [50, 150, 300, 600, 1000].map((ms) =>
+      setTimeout(() => {
+        remeasureAll();
+        setPositionVersion((v) => v + 1);
+      }, ms)
+    );
+    // Orphan stack only after highlights have had time to paint post tab-switch.
+    const timerFallback = setTimeout(() => {
       remeasureAll();
       setInitialPositionsDone(true);
-    }, 400);
+      setAllowUnanchoredFallback(true);
+      setPositionVersion((v) => v + 1);
+    }, 2000);
     return () => {
       cancelAnimationFrame(raf);
-      clearTimeout(timerFull);
+      for (const t of timers) clearTimeout(t);
+      clearTimeout(timerFallback);
     };
-  }, [items.length, remeasureAll]);
+  }, [itemAnchorKey, remeasureAll]);
+
+  const pagesContainer = renderedDomContext?.pagesContainer ?? null;
+  const prevPagesContainerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!pagesContainer || pagesContainer === prevPagesContainerRef.current) return;
+    prevPagesContainerRef.current = pagesContainer;
+    lastKnownRef.current.clear();
+    lastKnownAnchoredRef.current.clear();
+    const raf = requestAnimationFrame(() => setPositionVersion((v) => v + 1));
+    return () => cancelAnimationFrame(raf);
+  }, [pagesContainer]);
+
+  // Re-resolve when layout publishes comment anchors (common after tab remount).
+  const anchorKeyFingerprint = useMemo(() => {
+    if (anchorPositions.size === 0) return '';
+    return [...anchorPositions.entries()]
+      .filter(([k]) => k.startsWith('comment-'))
+      .map(([k, y]) => `${k}:${Math.round(y)}`)
+      .sort()
+      .join('|');
+  }, [anchorPositions]);
+  useEffect(() => {
+    if (!anchorKeyFingerprint) return;
+    const raf = requestAnimationFrame(() => setPositionVersion((v) => v + 1));
+    return () => cancelAnimationFrame(raf);
+  }, [anchorKeyFingerprint]);
+
+  // Watch painted pages for comment highlights after tab switches.
+  useEffect(() => {
+    if (!pagesContainer) return;
+    let rafId = 0;
+    let scheduled = false;
+    const bump = () => {
+      if (scheduled) return;
+      scheduled = true;
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        scheduled = false;
+        setPositionVersion((v) => v + 1);
+      });
+    };
+    const observer = new MutationObserver(bump);
+    observer.observe(pagesContainer, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-comment-id'],
+    });
+    let ticks = 0;
+    const poll = window.setInterval(() => {
+      ticks += 1;
+      bump();
+      if (ticks >= 16) window.clearInterval(poll);
+    }, 125);
+    bump();
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+      window.clearInterval(poll);
+    };
+  }, [pagesContainer, itemAnchorKey]);
 
   useEffect(() => {
     const container = editorContainerRef?.current;
@@ -240,20 +346,52 @@ export function UnifiedSidebar({
           const yPos = positionMap.get(item.id);
           const isExpanded = expandedItem === item.id;
           const isKnown = knownCardsRef.current.has(item.id);
-          const isNewCard = !isKnown && yPos !== undefined;
+          const isAnchored = anchoredIds.has(item.id);
+          const waitingForAnchor =
+            Boolean(item.anchorKey) && !isAnchored && !allowUnanchoredFallback;
+          const isNewCard = !isKnown && yPos !== undefined && isAnchored;
 
-          const style: React.CSSProperties = hasPositions
-            ? yPos !== undefined
-              ? { position: 'absolute', top: yPos, left: 0, right: 0, opacity: 1 }
-              : { position: 'absolute', top: 0, left: 0, right: 0, opacity: 1, marginBottom: 6 }
-            : { marginBottom: 6 };
+          // Keep comment cards invisible until we have a real anchor Y — showing
+          // them at top:0 first causes the extension-sync "stick then jump".
+          const visible = item.isTemporary || !waitingForAnchor;
+          const style: React.CSSProperties =
+            yPos !== undefined
+              ? {
+                  position: 'absolute',
+                  top: yPos,
+                  left: 0,
+                  right: 0,
+                  opacity: visible ? 1 : 0,
+                  pointerEvents: visible ? 'auto' : 'none',
+                }
+              : waitingForAnchor
+                ? {
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    opacity: 0,
+                    pointerEvents: 'none',
+                  }
+                : hasPositions
+                  ? {
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      opacity: 1,
+                      marginBottom: 6,
+                    }
+                  : { marginBottom: 6 };
 
           const transition =
             isNewCard || item.isTemporary
               ? 'opacity 0.2s ease'
               : initialPositionsDone
                 ? 'opacity 0.2s ease, top 0.15s ease'
-                : 'none';
+                : waitingForAnchor
+                  ? 'opacity 0.15s ease'
+                  : 'none';
 
           return (
             <div key={item.id} style={{ ...style, transition }}>

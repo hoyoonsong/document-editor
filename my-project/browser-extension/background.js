@@ -6,8 +6,10 @@ const JOCUMENT_SESSION_KEY = 'jocumentSession'
 const FORM_DOC_MAP_KEY = 'jocumentFormDocMap'
 const PREFERRED_APP_ORIGIN_KEY = 'preferredAppOrigin'
 const MAX_ENTRIES = 40
-const VERSION = '0.3.23'
+const VERSION = '0.3.26'
 const LOCAL_APP_PORTS = [5176, 5175, 5173, 5174, 3000]
+/** Re-fetch admin feature toggles at most this often. */
+const FEATURE_PERMS_TTL_MS = 30_000
 
 const COPY_SCRIPT_IDS = ['ps-copy-main', 'ps-copy-iso']
 
@@ -357,8 +359,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: 'invalid session' })
           return
         }
-        await chrome.storage.local.set({ [JOCUMENT_SESSION_KEY]: session })
-        sendResponse({ ok: true })
+        // Prefer a fresh DB read; fall back to handoff payload if offline.
+        const withPerms = await ensureFeaturePermissions(session, { force: true })
+        await chrome.storage.local.set({ [JOCUMENT_SESSION_KEY]: withPerms })
+        sendResponse({
+          ok: true,
+          featurePermissions: withPerms.featurePermissions ?? null,
+        })
       } catch (err) {
         sendResponse({
           ok: false,
@@ -379,14 +386,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg?.type === 'GET_JOCUMENT_SESSION') {
     void (async () => {
-      const session = await getJocumentSession()
+      let session = await getJocumentSession()
+      if (session?.accessToken) {
+        session = await ensureFeaturePermissions(session)
+        await chrome.storage.local.set({ [JOCUMENT_SESSION_KEY]: session })
+      }
       const appOrigin = await resolveAppOrigin(session)
+      const perms = session?.featurePermissions ?? null
       sendResponse({
         ok: true,
         signedIn: Boolean(session?.accessToken),
         email: session?.email ?? null,
         appOrigin,
         expiresAt: session?.expiresAt ?? null,
+        featurePermissions: perms,
+        canUseAiAutofill: canUseAiAutofill(perms),
+        canUseAiAgent: canUseAiAgent(perms),
+        canViewAiReport: canViewAiReport(perms),
       })
     })()
     return true
@@ -434,11 +450,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg?.type === 'GET_JOCUMENT_AUTH') {
     void (async () => {
-      const session = await getJocumentSession()
+      let session = await getJocumentSession()
       if (!session?.accessToken) {
         sendResponse({ ok: true, signedIn: false, needsAuth: true })
         return
       }
+      session = await ensureFeaturePermissions(session)
+      await chrome.storage.local.set({ [JOCUMENT_SESSION_KEY]: session })
+      const perms = session.featurePermissions ?? null
       sendResponse({
         ok: true,
         signedIn: true,
@@ -449,6 +468,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         supabaseUrl: session.supabaseUrl,
         anonKey: session.anonKey,
         expiresAt: session.expiresAt ?? null,
+        featurePermissions: perms,
+        canUseAiAutofill: canUseAiAutofill(perms),
+        canUseAiAgent: canUseAiAgent(perms),
+        canViewAiReport: canViewAiReport(perms),
       })
     })()
     return true
@@ -606,12 +629,110 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const hostname =
         typeof hit?.hostname === 'string' ? hit.hostname : ''
       const hostHit = hostname ? map[hostMapKey(hostname)] : null
+      let documentId = hit?.documentId ?? hostHit?.documentId ?? null
+      let tabId = typeof hit?.tabId === 'string' ? hit.tabId : null
+      let plaintext =
+        typeof hit?.plaintext === 'string' ? hit.plaintext : null
+      let html = typeof hit?.html === 'string' ? hit.html : null
+      let comments = Array.isArray(hit?.comments) ? hit.comments : null
+
+      // Pull latest tab body from cloud so doc-editor edits/comments appear here.
+      try {
+        const session = await getJocumentSession()
+        if (session?.accessToken && documentId && tabId) {
+          // Optional brief wait so an in-flight doc-editor body+workspace flush lands.
+          const waitMs =
+            typeof msg.waitMs === 'number' && msg.waitMs > 0
+              ? Math.min(msg.waitMs, 1500)
+              : 0
+          if (waitMs) await new Promise((r) => setTimeout(r, waitMs))
+
+          const row = await fetchDocumentRow(session, documentId)
+          const workspace = parseFormWorkspace(row?.workspace_json)
+          const tabBody =
+            workspace?.tabBodies && workspace.tabBodies[tabId]
+              ? workspace.tabBodies[tabId]
+              : null
+          // Multi-tab: never fall back to doc_body_json (wrong page). Single-tab OK.
+          const multiTab = Boolean(workspace?.tabs && workspace.tabs.length > 1)
+          const body =
+            tabBody ||
+            (!multiTab ? row?.doc_body_json : null) ||
+            null
+          if (body && typeof body === 'object' && !Array.isArray(body)) {
+            const pagePlain = plainTextFromEigenBody(body)
+            const label =
+              typeof hit?.label === 'string' ? hit.label : ''
+            const sectionPlain = label
+              ? extractFormSectionPlain(pagePlain, label)
+              : null
+            const localPlain = typeof plaintext === 'string' ? plaintext : ''
+            const localLen = localPlain.trim().length
+            let pulledText = false
+
+            // Only adopt cloud section text when it has real content, or when
+            // local is already empty. An empty ## section match must NOT wipe
+            // a good local/form draft (heading-only / structure-mismatch cases).
+            if (typeof sectionPlain === 'string' && sectionPlain.trim()) {
+              plaintext = sectionPlain
+              html = plainTextToFormHtml(sectionPlain)
+              pulledText = true
+            } else if (
+              typeof sectionPlain === 'string' &&
+              !sectionPlain.trim() &&
+              !localLen
+            ) {
+              plaintext = ''
+              html = plainTextToFormHtml('')
+              pulledText = true
+            }
+            // Do NOT dump the whole pagePlain into a single field when the
+            // section heading isn't found — that clobbers the field with every
+            // other ## section (or looks like a wipe after the next sync).
+
+            const fieldPlain = String(plaintext || '')
+            const cloudThreads = extractFormCommentsFromEigenBody(body)
+            const relevant = cloudThreads.filter((t) => {
+              if (!t.quote) return Boolean(t.text)
+              return fieldPlain.includes(t.quote)
+            })
+            // Merge comments onto whatever text we kept; don't clear local
+            // comments unless we actually pulled cloud text or cloud has threads.
+            if (relevant.length > 0 || pulledText) {
+              comments = relevant
+              const baseHtml =
+                typeof html === 'string' && html.trim()
+                  ? html
+                  : plainTextToFormHtml(fieldPlain)
+              html =
+                relevant.length > 0
+                  ? applyFormCommentsToHtml(baseHtml, relevant)
+                  : baseHtml
+            }
+            if ((pulledText || relevant.length > 0) && fieldKey && hit) {
+              map[fieldKey] = {
+                ...hit,
+                plaintext: plaintext ?? hit.plaintext ?? '',
+                html: html ?? hit.html,
+                comments: comments ?? hit.comments,
+                updatedAt: Date.now(),
+              }
+              await setFormDocMap(map)
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('GET_FORM_DOC_LINK cloud pull:', err)
+      }
+
       sendResponse({
         ok: true,
-        documentId: hit?.documentId ?? hostHit?.documentId ?? null,
-        tabId: typeof hit?.tabId === 'string' ? hit.tabId : null,
+        documentId,
+        tabId,
         title: hostHit?.title ?? hit?.title ?? null,
-        plaintext: typeof hit?.plaintext === 'string' ? hit.plaintext : null,
+        plaintext,
+        html,
+        comments,
       })
     })()
     return true
@@ -650,6 +771,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return
         }
         const plaintext = typeof msg.plaintext === 'string' ? msg.plaintext : ''
+        const html = typeof msg.html === 'string' ? msg.html : undefined
+        const comments = normalizeFormComments(msg.comments)
         const map = await getFormDocMap()
         const prev = map[fieldKey] || {}
         const hostname =
@@ -666,6 +789,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ...prev,
           fieldKey,
           plaintext,
+          ...(typeof html === 'string' ? { html } : {}),
+          ...(comments ? { comments } : {}),
           title:
             typeof msg.title === 'string'
               ? msg.title
@@ -811,6 +936,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           pageTitle,
           fieldIndex,
         })
+        const html = typeof msg.html === 'string' ? msg.html : undefined
+        const comments = normalizeFormComments(msg.comments)
         map[fieldKey] = {
           ...(map[fieldKey] || {}),
           documentId: ensured.documentId,
@@ -820,6 +947,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           pageTitle,
           hostname,
           plaintext,
+          ...(typeof html === 'string' ? { html } : {}),
+          ...(comments ? { comments } : {}),
           label,
           fieldIndex:
             typeof fieldIndex === 'number' ? fieldIndex : map[fieldKey]?.fieldIndex,
@@ -931,9 +1060,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'FORM_AUTOFILL_REQUEST') {
     void (async () => {
       try {
-        const session = await getJocumentSession()
+        let session = await getJocumentSession()
         if (!session?.accessToken) {
           sendResponse({ ok: false, needsAuth: true, error: 'not signed in' })
+          return
+        }
+        session = await ensureFeaturePermissions(session)
+        if (!canUseAiAutofill(session.featurePermissions)) {
+          sendResponse({
+            ok: false,
+            permissionDenied: true,
+            error: 'AI autofill is disabled for this account',
+          })
           return
         }
         const documentId =
@@ -1007,6 +1145,37 @@ function isPlausibleAppOrigin(origin) {
   }
 }
 
+function normalizeFeaturePermissions(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    ai_autofill_enabled: Boolean(
+      /** @type {{ ai_autofill_enabled?: unknown }} */ (raw).ai_autofill_enabled ??
+        true,
+    ),
+    ai_report_visible: Boolean(
+      /** @type {{ ai_report_visible?: unknown }} */ (raw).ai_report_visible ??
+        true,
+    ),
+    ai_agent_enabled: Boolean(
+      /** @type {{ ai_agent_enabled?: unknown }} */ (raw).ai_agent_enabled ??
+        true,
+    ),
+  }
+}
+
+/** Match web app helpers — missing row fails open. */
+function canUseAiAutofill(perms) {
+  return perms?.ai_autofill_enabled ?? true
+}
+
+function canUseAiAgent(perms) {
+  return perms?.ai_agent_enabled ?? true
+}
+
+function canViewAiReport(perms) {
+  return perms?.ai_report_visible ?? true
+}
+
 function normalizeJocumentSession(msg) {
   const accessToken =
     typeof msg.accessToken === 'string' ? msg.accessToken.trim() : ''
@@ -1029,6 +1198,7 @@ function normalizeJocumentSession(msg) {
       appOrigin = ''
     }
   }
+  const featurePermissions = normalizeFeaturePermissions(msg.featurePermissions)
   return {
     accessToken,
     refreshToken:
@@ -1039,6 +1209,8 @@ function normalizeJocumentSession(msg) {
     appOrigin: appOrigin.replace(/\/$/, ''),
     email: typeof msg.email === 'string' ? msg.email : null,
     userId: typeof msg.userId === 'string' ? msg.userId : null,
+    featurePermissions,
+    featurePermissionsFetchedAt: featurePermissions ? Date.now() : null,
     storedAt: Date.now(),
   }
 }
@@ -1048,6 +1220,63 @@ async function getJocumentSession() {
   const s = data[JOCUMENT_SESSION_KEY]
   if (!s || typeof s.accessToken !== 'string') return null
   return s
+}
+
+/**
+ * Load admin feature toggles from user_feature_permissions (own-row SELECT).
+ * Cached on the session for FEATURE_PERMS_TTL_MS.
+ */
+async function fetchFeaturePermissions(session) {
+  if (!session?.accessToken || !session.supabaseUrl || !session.anonKey) {
+    return null
+  }
+  const userId =
+    typeof session.userId === 'string' && session.userId ? session.userId : null
+  const filter = userId
+    ? `user_id=eq.${encodeURIComponent(userId)}`
+    : null
+  // Prefer filter by user_id; RLS also restricts to own row when omitted.
+  const qs = filter
+    ? `${filter}&select=ai_autofill_enabled,ai_report_visible,ai_agent_enabled&limit=1`
+    : `select=ai_autofill_enabled,ai_report_visible,ai_agent_enabled&limit=1`
+  const url = `${session.supabaseUrl}/rest/v1/user_feature_permissions?${qs}`
+  const res = await fetch(url, {
+    headers: {
+      apikey: session.anonKey,
+      Authorization: `Bearer ${session.accessToken}`,
+    },
+  })
+  if (!res.ok) return null
+  const json = await res.json().catch(() => null)
+  const row = Array.isArray(json) ? json[0] : json
+  return normalizeFeaturePermissions(row)
+}
+
+async function ensureFeaturePermissions(session, { force = false } = {}) {
+  if (!session) return session
+  const fetchedAt =
+    typeof session.featurePermissionsFetchedAt === 'number'
+      ? session.featurePermissionsFetchedAt
+      : 0
+  const freshEnough =
+    !force &&
+    session.featurePermissions &&
+    Date.now() - fetchedAt < FEATURE_PERMS_TTL_MS
+  if (freshEnough) return session
+
+  try {
+    const perms = await fetchFeaturePermissions(session)
+    if (perms) {
+      return {
+        ...session,
+        featurePermissions: perms,
+        featurePermissionsFetchedAt: Date.now(),
+      }
+    }
+  } catch {
+    /* keep cached / handoff perms */
+  }
+  return session
 }
 
 /**
@@ -1409,6 +1638,287 @@ function plainTextToFormBody(plain) {
   return { content, plainFallback: normalized }
 }
 
+/** @param {unknown} raw */
+function normalizeFormComments(raw) {
+  if (!Array.isArray(raw)) return null
+  const out = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const text = typeof item.text === 'string' ? item.text.trim() : ''
+    if (!text) continue
+    out.push({
+      id: typeof item.id === 'string' ? item.id : `c-${out.length + 1}`,
+      text,
+      quote: typeof item.quote === 'string' ? item.quote : '',
+      resolved: Boolean(item.resolved),
+      updatedAt:
+        typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
+    })
+  }
+  return out.length > 0 ? out : null
+}
+
+function eigenCommentParagraph(text) {
+  return {
+    type: 'paragraph',
+    formatting: {},
+    content: [
+      {
+        type: 'run',
+        formatting: {},
+        content: [{ type: 'text', text: String(text || '') }],
+      },
+    ],
+  }
+}
+
+function runPlainText(run) {
+  if (!run || !Array.isArray(run.content)) return ''
+  return run.content
+    .filter((p) => p && p.type === 'text')
+    .map((p) => String(p.text || ''))
+    .join('')
+}
+
+/**
+ * Attach form TipTap comments onto EigenPal body (comments[] + range markers)
+ * so DocxEditorApp can show them.
+ */
+function attachFormCommentsToBody(body, threads, author = 'You') {
+  if (!Array.isArray(threads) || threads.length === 0) return body
+  const content = Array.isArray(body.content)
+    ? body.content.map((p) =>
+        p && typeof p === 'object'
+          ? { ...p, content: Array.isArray(p.content) ? [...p.content] : p.content }
+          : p,
+      )
+    : []
+  const comments = []
+  let nextId = 1
+
+  for (const thread of threads) {
+    const text = String(thread?.text || '').trim()
+    if (!text) continue
+    const id = nextId++
+    const quote = String(thread.quote || '').trim()
+    comments.push({
+      id,
+      author,
+      date:
+        typeof thread.updatedAt === 'string' && thread.updatedAt
+          ? thread.updatedAt
+          : new Date().toISOString(),
+      done: Boolean(thread.resolved),
+      content: [eigenCommentParagraph(text)],
+    })
+    if (!quote) continue
+
+    let placed = false
+    for (let pi = 0; pi < content.length && !placed; pi++) {
+      const para = content[pi]
+      if (!para || para.type !== 'paragraph' || !Array.isArray(para.content)) continue
+      const items = para.content
+      for (let ri = 0; ri < items.length; ri++) {
+        const item = items[ri]
+        if (!item || item.type !== 'run') continue
+        const full = runPlainText(item)
+        const idx = full.indexOf(quote)
+        if (idx < 0) continue
+        const before = full.slice(0, idx)
+        const after = full.slice(idx + quote.length)
+        const fmt =
+          item.formatting && typeof item.formatting === 'object'
+            ? { ...item.formatting }
+            : {}
+        /** @type {unknown[]} */
+        const replacement = []
+        if (before) {
+          replacement.push({
+            type: 'run',
+            formatting: fmt,
+            content: [{ type: 'text', text: before }],
+          })
+        }
+        replacement.push({ type: 'commentRangeStart', id })
+        replacement.push({
+          type: 'run',
+          formatting: fmt,
+          content: [{ type: 'text', text: quote }],
+        })
+        replacement.push({ type: 'commentRangeEnd', id })
+        if (after) {
+          replacement.push({
+            type: 'run',
+            formatting: fmt,
+            content: [{ type: 'text', text: after }],
+          })
+        }
+        para.content = [...items.slice(0, ri), ...replacement, ...items.slice(ri + 1)]
+        content[pi] = para
+        placed = true
+        break
+      }
+    }
+  }
+
+  return { ...body, content, comments }
+}
+
+function eigenCommentPlainText(comment) {
+  const parts = []
+  const blocks = Array.isArray(comment?.content) ? comment.content : []
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || block.type !== 'paragraph') continue
+    if (!Array.isArray(block.content)) continue
+    for (const run of block.content) {
+      if (run && run.type === 'run') parts.push(runPlainText(run))
+    }
+  }
+  return parts.join('').trim()
+}
+
+function plainTextFromEigenBody(body) {
+  if (!body || typeof body !== 'object') return ''
+  const content = Array.isArray(body.content) ? body.content : []
+  if (content.length === 0 && typeof body.plainFallback === 'string') {
+    return body.plainFallback
+  }
+  const lines = []
+  for (const block of content) {
+    if (!block || typeof block !== 'object' || block.type !== 'paragraph') continue
+    const items = Array.isArray(block.content) ? block.content : []
+    let line = ''
+    for (const item of items) {
+      if (item && item.type === 'run') line += runPlainText(item)
+    }
+    const isHeading =
+      block.formatting?.styleId === 'Heading2' ||
+      items.some(
+        (it) =>
+          it?.formatting?.bold && (it.formatting.fontSize || 0) >= 28,
+      )
+    if (isHeading && line && !line.startsWith('## ')) lines.push(`## ${line}`)
+    else lines.push(line)
+  }
+  return lines.join('\n').replace(/\n+$/, '')
+}
+
+function extractFormCommentsFromEigenBody(body) {
+  const comments = Array.isArray(body?.comments) ? body.comments : []
+  if (comments.length === 0) return []
+  const quotes = new Map()
+  const content = Array.isArray(body.content) ? body.content : []
+  for (const block of content) {
+    if (!block || block.type !== 'paragraph' || !Array.isArray(block.content))
+      continue
+    let activeId = null
+    let buf = ''
+    for (const item of block.content) {
+      if (!item || typeof item !== 'object') continue
+      if (item.type === 'commentRangeStart' && typeof item.id === 'number') {
+        activeId = item.id
+        buf = ''
+      } else if (item.type === 'commentRangeEnd' && typeof item.id === 'number') {
+        if (activeId != null) quotes.set(activeId, buf)
+        activeId = null
+        buf = ''
+      } else if (item.type === 'run' && activeId != null) {
+        buf += runPlainText(item)
+      }
+    }
+  }
+  const threads = []
+  for (const c of comments) {
+    if (!c || typeof c !== 'object' || typeof c.id !== 'number') continue
+    const text = eigenCommentPlainText(c)
+    if (!text) continue
+    threads.push({
+      id: `eigen-${c.id}`,
+      text,
+      quote: quotes.get(c.id) || '',
+      resolved: Boolean(c.done),
+      updatedAt: typeof c.date === 'string' ? c.date : null,
+    })
+  }
+  return threads
+}
+
+function escapeHtmlText(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function plainTextToFormHtml(plain) {
+  const normalized = String(plain ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  if (!normalized) return '<p></p>'
+  return normalized
+    .split('\n')
+    .map((line) => {
+      const escaped = escapeHtmlText(line)
+      return `<p>${escaped || '<br>'}</p>`
+    })
+    .join('')
+}
+
+function applyFormCommentsToHtml(html, threads) {
+  let out = String(html || '')
+  if (!Array.isArray(threads)) return out
+  for (const t of threads) {
+    const quote = String(t?.quote || '')
+    const text = String(t?.text || '').trim()
+    if (!quote || !text) continue
+    const id = String(t.id)
+    if (out.includes(`data-doc-comment-id="${escapeHtmlText(id)}"`)) continue
+    const escapedQuote = escapeHtmlText(quote)
+    const idx = out.indexOf(escapedQuote)
+    if (idx < 0) continue
+    const attrs = [
+      `data-doc-comment-id="${escapeHtmlText(id)}"`,
+      `data-doc-comment-text="${escapeHtmlText(text)}"`,
+      t.resolved ? 'data-doc-comment-resolved="true"' : '',
+      t.updatedAt
+        ? `data-doc-comment-updated="${escapeHtmlText(String(t.updatedAt))}"`
+        : '',
+      `class="docs-comment-range${t.resolved ? ' docs-comment-range--resolved' : ''}"`,
+    ]
+      .filter(Boolean)
+      .join(' ')
+    out =
+      out.slice(0, idx) +
+      `<span ${attrs}>${escapedQuote}</span>` +
+      out.slice(idx + escapedQuote.length)
+  }
+  return out
+}
+
+function extractFormSectionPlain(pagePlain, label) {
+  const rawWant = String(label || '').trim().toLowerCase()
+  if (!rawWant) return null
+  const baseWant = rawWant.replace(/\s*\(\d+\)\s*$/, '').trim()
+  const lines = String(pagePlain || '').replace(/\r\n/g, '\n').split('\n')
+  const tryMatch = (exact) => {
+    let capturing = false
+    const out = []
+    for (const line of lines) {
+      const heading = line.match(/^##\s+(.+?)\s*$/)
+      if (heading) {
+        if (capturing) break
+        const got = heading[1].trim().toLowerCase()
+        const baseGot = got.replace(/\s*\(\d+\)\s*$/, '').trim()
+        capturing = exact ? got === rawWant : baseGot === baseWant
+        continue
+      }
+      if (capturing) out.push(line)
+    }
+    if (!capturing && out.length === 0) return null
+    return out.join('\n').replace(/^\n+/, '').replace(/\n+$/, '')
+  }
+  return tryMatch(true) ?? tryMatch(false)
+}
+
 /** Combine per-field drafts into one page body with ## headings (oldest / top-of-page first). */
 function buildFormPagePlain(sections) {
   const sorted = [...sections].sort((a, b) => {
@@ -1751,7 +2261,7 @@ async function syncFormPageFields(
   session,
   { map, documentId, tabId, pageKey, tabLabel, currentFieldKey },
 ) {
-  /** @type {{ fieldKey: string, label: string, text: string, order: number }[]} */
+  /** @type {{ fieldKey: string, label: string, text: string, order: number, comments?: unknown[] }[]} */
   const sections = []
   for (const [key, val] of Object.entries(map)) {
     if (!val || typeof val !== 'object') continue
@@ -1776,6 +2286,7 @@ async function syncFormPageFields(
       label: formFieldLabel(val.label || 'Field'),
       text: typeof val.plaintext === 'string' ? val.plaintext : '',
       order: fieldSortOrder(key, val.fieldIndex, val.order),
+      comments: Array.isArray(val.comments) ? val.comments : undefined,
     })
   }
 
@@ -1791,6 +2302,7 @@ async function syncFormPageFields(
       label: formFieldLabel(val.label || 'Field'),
       text: typeof val.plaintext === 'string' ? val.plaintext : '',
       order: fieldSortOrder(currentFieldKey, val.fieldIndex, val.order),
+      comments: Array.isArray(val.comments) ? val.comments : undefined,
     })
   }
 
@@ -1799,7 +2311,21 @@ async function syncFormPageFields(
   }
 
   const plain = buildFormPagePlain(sections)
-  const body = plainTextToFormBody(plain)
+  let body = plainTextToFormBody(plain)
+  /** @type {unknown[]} */
+  const allComments = []
+  for (const s of sections) {
+    if (!Array.isArray(s.comments)) continue
+    for (const c of s.comments) allComments.push(c)
+  }
+  const normalized = normalizeFormComments(allComments)
+  if (normalized) {
+    const author =
+      typeof session.email === 'string' && session.email.includes('@')
+        ? session.email.split('@')[0]
+        : 'You'
+    body = attachFormCommentsToBody(body, normalized, author || 'You')
+  }
 
   const row = await fetchDocumentRow(session, documentId)
   const workspace = parseFormWorkspace(row?.workspace_json)

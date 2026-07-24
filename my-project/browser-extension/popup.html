@@ -110,6 +110,23 @@
         color: #1a7f37;
         font-weight: 600;
       }
+      .off {
+        color: #9a3412;
+        font-weight: 600;
+      }
+      .perms {
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid #e6e2da;
+        font-size: 12px;
+      }
+      .perms ul {
+        margin: 4px 0 0;
+      }
+      .perms li {
+        border: none;
+        padding: 2px 0;
+      }
       details.advanced {
         margin-top: 8px;
         font-size: 12px;
@@ -123,6 +140,10 @@
       <div id="authStatus" class="status">Checking…</div>
       <button type="button" class="primary" id="signInBtn" hidden>Sign in to Jocument</button>
       <button type="button" id="signOutBtn" hidden>Sign out of extension</button>
+      <div id="permsBox" class="perms" hidden>
+        <div class="status" style="margin-bottom: 0">Account AI permissions</div>
+        <ul id="permsList"></ul>
+      </div>
       <details class="advanced" id="advancedBox">
         <summary>App URL (advanced)</summary>
         <p class="hint">Only your Jocument app — e.g. http://localhost:5176</p>
