@@ -6,7 +6,7 @@ const JOCUMENT_SESSION_KEY = 'jocumentSession'
 const FORM_DOC_MAP_KEY = 'jocumentFormDocMap'
 const PREFERRED_APP_ORIGIN_KEY = 'preferredAppOrigin'
 const MAX_ENTRIES = 40
-const VERSION = '0.3.11'
+const VERSION = '0.3.23'
 const LOCAL_APP_PORTS = [5176, 5175, 5173, 5174, 3000]
 
 const COPY_SCRIPT_IDS = ['ps-copy-main', 'ps-copy-iso']
@@ -400,6 +400,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: 'invalid url' })
           return
         }
+        // Never open editor/login paths on a random host (e.g. signupgenius.com/document/…).
+        try {
+          const u = new URL(url)
+          const path = u.pathname || ''
+          if (
+            (path.startsWith('/document/') ||
+              path.startsWith('/login') ||
+              path.startsWith('/dashboard')) &&
+            !isPlausibleAppOrigin(u.origin)
+          ) {
+            const session = await getJocumentSession()
+            const fixed = await resolveAppOrigin(session)
+            const safe = `${fixed}${path}${u.search}${u.hash}`
+            await chrome.tabs.create({ url: safe })
+            sendResponse({ ok: true, rewritten: true, appOrigin: fixed })
+            return
+          }
+        } catch {
+          /* fall through to open as-is */
+        }
         await chrome.tabs.create({ url })
         sendResponse({ ok: true })
       } catch (err) {
@@ -460,6 +480,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sessionId,
           role,
           content,
+          workspaceTabId:
+            typeof msg.workspaceTabId === 'string' && msg.workspaceTabId
+              ? msg.workspaceTabId
+              : 'form-copilot',
           countTowardQuota: msg.countTowardQuota === true && role === 'assistant',
         })
         sendResponse({ ok: true })
@@ -579,10 +603,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const fieldKey = typeof msg.fieldKey === 'string' ? msg.fieldKey : ''
       const map = await getFormDocMap()
       const hit = fieldKey ? map[fieldKey] : null
+      const hostname =
+        typeof hit?.hostname === 'string' ? hit.hostname : ''
+      const hostHit = hostname ? map[hostMapKey(hostname)] : null
       sendResponse({
         ok: true,
-        documentId: hit?.documentId ?? null,
-        title: hit?.title ?? null,
+        documentId: hit?.documentId ?? hostHit?.documentId ?? null,
+        tabId: typeof hit?.tabId === 'string' ? hit.tabId : null,
+        title: hostHit?.title ?? hit?.title ?? null,
         plaintext: typeof hit?.plaintext === 'string' ? hit.plaintext : null,
       })
     })()
@@ -624,6 +652,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const plaintext = typeof msg.plaintext === 'string' ? msg.plaintext : ''
         const map = await getFormDocMap()
         const prev = map[fieldKey] || {}
+        const hostname =
+          typeof msg.hostname === 'string' ? msg.hostname : prev.hostname
+        const pagePath =
+          typeof msg.pagePath === 'string' ? msg.pagePath : prev.pagePath
+        const pageKey =
+          hostname && pagePath
+            ? formPageKey(hostname, pagePath)
+            : typeof prev.pageKey === 'string'
+              ? prev.pageKey
+              : undefined
         map[fieldKey] = {
           ...prev,
           fieldKey,
@@ -633,12 +671,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               ? msg.title
               : prev.title || 'Form draft',
           label: typeof msg.label === 'string' ? msg.label : prev.label,
-          hostname:
-            typeof msg.hostname === 'string' ? msg.hostname : prev.hostname,
+          hostname,
+          pagePath,
+          pageKey,
+          pageTitle:
+            typeof msg.pageTitle === 'string' ? msg.pageTitle : prev.pageTitle,
           documentId:
             typeof msg.documentId === 'string'
               ? msg.documentId
               : prev.documentId,
+          tabId:
+            typeof msg.tabId === 'string' && msg.tabId
+              ? msg.tabId
+              : prev.tabId,
+          order:
+            typeof prev.order === 'number' ? prev.order : Date.now(),
           updatedAt: Date.now(),
         }
         await setFormDocMap(map)
@@ -663,37 +710,40 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: 'missing fieldKey' })
           return
         }
-        const map = await getFormDocMap()
-        const existing = map[fieldKey]
-        if (existing?.documentId) {
-          sendResponse({
-            ok: true,
-            documentId: existing.documentId,
-            title: existing.title,
-            plaintext:
-              typeof existing.plaintext === 'string' ? existing.plaintext : null,
-          })
-          return
-        }
         const session = await getJocumentSession()
         if (!session?.accessToken) {
           sendResponse({ ok: false, needsAuth: true, error: 'not signed in' })
           return
         }
-        const title = `Form · ${hostname} · ${label}`.slice(0, 120)
-        const documentId = await createUserDocument(session, title)
-        map[fieldKey] = {
-          ...(existing || {}),
-          documentId,
-          title,
-          updatedAt: Date.now(),
+        const pagePath =
+          typeof msg.pagePath === 'string' && msg.pagePath
+            ? msg.pagePath
+            : '/'
+        const pageTitle =
+          typeof msg.pageTitle === 'string' ? msg.pageTitle : ''
+        const fieldIndex =
+          typeof msg.fieldIndex === 'number' ? msg.fieldIndex : null
+        const map = await getFormDocMap()
+        const result = await ensureHostDocAndPageTab(session, {
+          map,
+          fieldKey,
           hostname,
           label,
-          plaintext:
-            typeof existing?.plaintext === 'string' ? existing.plaintext : '',
-        }
+          pagePath,
+          pageTitle,
+          fieldIndex,
+        })
         await setFormDocMap(map)
-        sendResponse({ ok: true, documentId, title })
+        sendResponse({
+          ok: true,
+          documentId: result.documentId,
+          tabId: result.tabId,
+          title: result.title,
+          plaintext:
+            typeof map[fieldKey]?.plaintext === 'string'
+              ? map[fieldKey].plaintext
+              : null,
+        })
       } catch (err) {
         sendResponse({
           ok: false,
@@ -707,37 +757,128 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'SYNC_FORM_DOC') {
     void (async () => {
       try {
-        const documentId =
-          typeof msg.documentId === 'string' ? msg.documentId : ''
-        if (!documentId) {
-          sendResponse({ ok: false, error: 'missing documentId' })
-          return
-        }
         const session = await getJocumentSession()
         if (!session?.accessToken) {
           sendResponse({ ok: false, needsAuth: true, error: 'not signed in' })
           return
         }
-        const body =
-          msg.body && typeof msg.body === 'object' ? msg.body : { content: [] }
-        await syncDocumentBodyJson(session, documentId, body)
-
         const fieldKey = typeof msg.fieldKey === 'string' ? msg.fieldKey : ''
-        const plaintext = typeof msg.plaintext === 'string' ? msg.plaintext : null
-        if (fieldKey && plaintext != null) {
-          const map = await getFormDocMap()
-          const prev = map[fieldKey] || {}
-          map[fieldKey] = {
-            ...prev,
-            documentId,
-            plaintext,
-            updatedAt: Date.now(),
-          }
-          await setFormDocMap(map)
+        const plaintext = typeof msg.plaintext === 'string' ? msg.plaintext : ''
+        const map = await getFormDocMap()
+        const prev = fieldKey ? map[fieldKey] || {} : {}
+        const hostname =
+          typeof msg.hostname === 'string'
+            ? msg.hostname
+            : typeof prev.hostname === 'string'
+              ? prev.hostname
+              : 'site'
+        const label =
+          typeof msg.label === 'string'
+            ? msg.label
+            : typeof prev.label === 'string'
+              ? prev.label
+              : 'field'
+        const pagePath =
+          typeof msg.pagePath === 'string' && msg.pagePath
+            ? msg.pagePath
+            : typeof prev.pagePath === 'string'
+              ? prev.pagePath
+              : '/'
+        const pageTitle =
+          typeof msg.pageTitle === 'string'
+            ? msg.pageTitle
+            : typeof prev.pageTitle === 'string'
+              ? prev.pageTitle
+              : ''
+        const fieldIndex =
+          typeof msg.fieldIndex === 'number'
+            ? msg.fieldIndex
+            : typeof prev.fieldIndex === 'number'
+              ? prev.fieldIndex
+              : null
+
+        if (!fieldKey) {
+          sendResponse({ ok: false, error: 'missing fieldKey' })
+          return
         }
 
-        sendResponse({ ok: true })
+        const ensured = await ensureHostDocAndPageTab(session, {
+          map,
+          fieldKey,
+          hostname,
+          label,
+          pagePath,
+          pageTitle,
+          fieldIndex,
+        })
+        map[fieldKey] = {
+          ...(map[fieldKey] || {}),
+          documentId: ensured.documentId,
+          tabId: ensured.tabId,
+          pageKey: ensured.pageKey,
+          pagePath,
+          pageTitle,
+          hostname,
+          plaintext,
+          label,
+          fieldIndex:
+            typeof fieldIndex === 'number' ? fieldIndex : map[fieldKey]?.fieldIndex,
+          order: fieldSortOrder(fieldKey, fieldIndex, map[fieldKey]?.order),
+          updatedAt: Date.now(),
+        }
+        // Merge live DOM snapshot so blank/untouched fields still get ## sections.
+        if (Array.isArray(msg.pageFields)) {
+          for (const raw of msg.pageFields) {
+            if (!raw || typeof raw !== 'object') continue
+            const fk = typeof raw.fieldKey === 'string' ? raw.fieldKey : ''
+            if (!fk) continue
+            const prevField = map[fk] || {}
+            const snapPlain =
+              typeof raw.plaintext === 'string' ? raw.plaintext : ''
+            // Current field uses the editor plaintext (may be ahead of DOM).
+            const nextPlain = fk === fieldKey ? plaintext : snapPlain
+            const snapIdx =
+              typeof raw.fieldIndex === 'number' ? raw.fieldIndex : null
+            map[fk] = {
+              ...prevField,
+              documentId: ensured.documentId,
+              tabId: ensured.tabId,
+              pageKey: ensured.pageKey,
+              pagePath,
+              pageTitle,
+              hostname,
+              plaintext: nextPlain,
+              label:
+                typeof raw.label === 'string' && raw.label
+                  ? formFieldLabel(raw.label)
+                  : formFieldLabel(prevField.label || 'Field'),
+              fieldIndex:
+                snapIdx != null
+                  ? snapIdx
+                  : typeof prevField.fieldIndex === 'number'
+                    ? prevField.fieldIndex
+                    : null,
+              order: fieldSortOrder(fk, snapIdx, prevField.order),
+              updatedAt: Date.now(),
+            }
+          }
+        }
+        await syncFormPageFields(session, {
+          map,
+          documentId: ensured.documentId,
+          tabId: ensured.tabId,
+          pageKey: ensured.pageKey,
+          tabLabel: ensured.tabLabel,
+          currentFieldKey: fieldKey,
+        })
+        await setFormDocMap(map)
+        sendResponse({
+          ok: true,
+          documentId: ensured.documentId,
+          tabId: ensured.tabId,
+        })
       } catch (err) {
+        console.error('[form-copilot] SYNC_FORM_DOC', err)
         sendResponse({
           ok: false,
           error: err instanceof Error ? err.message : String(err),
@@ -874,9 +1015,16 @@ function normalizeJocumentSession(msg) {
   const anonKey = typeof msg.anonKey === 'string' ? msg.anonKey.trim() : ''
   if (!accessToken || !supabaseUrl || !anonKey) return null
   let appOrigin = typeof msg.appOrigin === 'string' ? msg.appOrigin.trim() : ''
+  if (appOrigin && !isPlausibleAppOrigin(appOrigin)) {
+    // Ignore handoffs that somehow report a form-site origin.
+    appOrigin = ''
+  }
   if (!appOrigin) {
     try {
-      appOrigin = new URL(supabaseUrl).origin
+      const supabaseOrigin = new URL(supabaseUrl).origin
+      // Supabase project host is not the web app — leave empty so resolveAppOrigin
+      // can pick localhost / preferred / open tab.
+      if (isPlausibleAppOrigin(supabaseOrigin)) appOrigin = supabaseOrigin
     } catch {
       appOrigin = ''
     }
@@ -905,6 +1053,9 @@ async function getJocumentSession() {
 /**
  * Prefer: user-set origin → session handoff origin (if not a wrong localhost port
  * with no matching tab) → open Jocument tab → first reachable localhost port.
+ *
+ * Never treat arbitrary sites (SignUpGenius, etc.) as the app just because they
+ * happen to have /login or /document/ paths.
  */
 async function resolveAppOrigin(session) {
   const stored = await chrome.storage.local.get(PREFERRED_APP_ORIGIN_KEY)
@@ -919,13 +1070,17 @@ async function resolveAppOrigin(session) {
   }
   if (preferred) return preferred
 
-  const fromSession =
+  let fromSession =
     typeof session?.appOrigin === 'string' ? session.appOrigin.replace(/\/$/, '') : ''
+  if (fromSession && !isPlausibleAppOrigin(fromSession)) {
+    fromSession = ''
+  }
+
+  // Session origin first (real handoff from the app), then open app tabs.
+  if (fromSession && !isLocalhostOrigin(fromSession)) return fromSession
 
   const tabOrigin = await findOpenAppOrigin()
   if (tabOrigin) return tabOrigin
-
-  if (fromSession && !isLocalhostOrigin(fromSession)) return fromSession
 
   if (fromSession && isLocalhostOrigin(fromSession)) {
     const hit = await findReachableLocalOrigin()
@@ -959,15 +1114,16 @@ async function findOpenAppOrigin() {
       } catch {
         continue
       }
+      if (!isPlausibleAppOrigin(u.origin)) continue
+      if (u.hostname.includes('supabase')) continue
       const path = u.pathname || ''
       if (
         path.startsWith('/dashboard') ||
         path.startsWith('/login') ||
         path.startsWith('/document/') ||
+        path === '/' ||
         /jocument/i.test(tab.title || '')
       ) {
-        // Prefer non-extension app shells
-        if (u.hostname.includes('supabase')) continue
         return u.origin
       }
     }
@@ -1037,6 +1193,293 @@ async function supabaseRpc(session, fnName, args) {
   return json
 }
 
+function hostMapKey(hostname) {
+  return `__host__:${hostname || 'site'}`
+}
+
+function formHostTitle(hostname) {
+  return `Form · ${hostname || 'site'}`.slice(0, 120)
+}
+
+function formFieldLabel(label) {
+  const t = String(label || 'Field')
+    .replace(/\s+/g, ' ')
+    .replace(/\*+\s*$/g, '')
+    .trim()
+  return (t || 'Field').slice(0, 60)
+}
+
+/** Page top → bottom. Prefer explicit index, then `|#{n}` from fieldKey. */
+function fieldSortOrder(fieldKey, fieldIndex, storedOrder) {
+  if (typeof fieldIndex === 'number' && Number.isFinite(fieldIndex) && fieldIndex >= 0) {
+    return fieldIndex
+  }
+  const m = String(fieldKey || '').match(/\|#(\d+)$/)
+  if (m) return Number(m[1])
+  if (typeof storedOrder === 'number' && Number.isFinite(storedOrder)) return storedOrder
+  return 9999
+}
+
+/** Collapse /viewform vs /formResponse (and trailing slash) to one page identity. */
+function normalizePagePath(pagePath) {
+  let path = String(pagePath || '/')
+  if (!path.startsWith('/')) path = `/${path}`
+  const published = path.match(/\/forms\/d\/e\/([^/]+)/i)
+  if (published) return `/forms/d/e/${published[1]}`
+  const editId = path.match(/\/forms\/d\/([^/]+)/i)
+  if (editId && editId[1].toLowerCase() !== 'e') {
+    return `/forms/d/${editId[1]}`
+  }
+  return path.replace(/\/+$/, '') || '/'
+}
+
+function formPageKey(hostname, pagePath) {
+  return `${hostname || 'site'}|${normalizePagePath(pagePath)}`
+}
+
+function pageMapKey(pageKey) {
+  return `__page__:${pageKey}`
+}
+
+/** Stable workspace tab id for a site page (not per field). */
+function pageTabId(pageKey) {
+  let h = 2166136261
+  const s = String(pageKey || '')
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return `fp-${(h >>> 0).toString(16)}`
+}
+
+function cleanPageTitle(pageTitle) {
+  return String(pageTitle || '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*-\s*Google Forms\s*$/i, '')
+    .replace(/\s*[|–—-]\s*.*$/, '')
+    .trim()
+}
+
+function formPageTabLabel(pageTitle, pagePath) {
+  const path = String(pagePath || '/')
+  const title = cleanPageTitle(pageTitle)
+
+  // Google Forms: path leaf is always "viewform" — use the form title instead.
+  if (/\/forms\//i.test(path)) {
+    if (title && title.length > 1 && !/^(viewform|formresponse)$/i.test(title)) {
+      return title.slice(0, 48)
+    }
+    return 'Google Form'
+  }
+
+  const parts = path.split('/').filter(Boolean)
+  // Prefer path semantics so /profile vs /apply aren't both "Neopply".
+  if (parts.some((p) => /^apply$/i.test(p))) return 'Application'
+  if (parts.some((p) => /^profile$/i.test(p))) return 'Profile'
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const seg = parts[i]
+    if (!seg || /^[0-9a-f-]{20,}$/i.test(seg)) continue
+    if (/^(viewform|formresponse|edit|view)$/i.test(seg)) continue
+    const pretty = decodeURIComponent(seg)
+      .replace(/[-_]+/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+    if (pretty) return pretty.slice(0, 48)
+  }
+  if (title && title.length > 2) return title.slice(0, 48)
+  return 'Page'
+}
+
+function emptyFormBody() {
+  return { content: [], plainFallback: '' }
+}
+
+function isEmptyFormBody(body) {
+  if (!body || typeof body !== 'object') return true
+  const plain = typeof body.plainFallback === 'string' ? body.plainFallback.trim() : ''
+  if (plain) return false
+  return !Array.isArray(body.content) || body.content.length === 0
+}
+
+/** Editor default tabs (UUID "Tab 1") that steal/show last-synced page bodies. */
+function isOrphanDefaultTab(t) {
+  if (!t || typeof t.id !== 'string') return false
+  if (t.id.startsWith('fp-') || t.id.startsWith('gform-')) return false
+  const label = String(t.label || '').trim()
+  return label === 'Tab 1' || label === 'Untitled' || /^Tab \d+$/i.test(label)
+}
+
+function pruneOrphanDefaultTabs(tabs, tabBodies) {
+  const list = Array.isArray(tabs) ? tabs : []
+  const hasFormTab = list.some((t) => typeof t?.id === 'string' && t.id.startsWith('fp-'))
+  if (!hasFormTab) return { tabs: list, tabBodies: tabBodies || {} }
+  /** @type {{ id: string, label: string }[]} */
+  const nextTabs = []
+  /** @type {Record<string, unknown>} */
+  const nextBodies = { ...(tabBodies || {}) }
+  for (const t of list) {
+    if (isOrphanDefaultTab(t)) {
+      delete nextBodies[t.id]
+      continue
+    }
+    nextTabs.push(t)
+  }
+  return {
+    tabs: nextTabs.length > 0 ? nextTabs : list,
+    tabBodies: nextBodies,
+  }
+}
+
+/**
+ * Older syncs hashed /viewform vs /formResponse separately and created several
+ * "Viewform" tabs. Only fold those noise labels into the canonical tab —
+ * never touch distinctly named form tabs (would replace their content).
+ */
+function collapseRedundantFormTabs(tabs, tabBodies, canonicalTabId, tabLabel) {
+  if (!Array.isArray(tabs) || tabs.length <= 1) {
+    return { tabs: tabs || [], tabBodies: tabBodies || {} }
+  }
+  // Only path-leaf leftovers — NOT real form titles like "Edit test".
+  const noiseLabel = /^(viewform|formresponse|form response)$/i
+  /** @type {{ id: string, label: string }[]} */
+  const keep = []
+  /** @type {Record<string, unknown>} */
+  const bodies = { ...(tabBodies || {}) }
+  let canonicalBody = bodies[canonicalTabId]
+
+  for (const t of tabs) {
+    if (!t || typeof t.id !== 'string') continue
+    if (t.id === canonicalTabId) {
+      keep.push({ id: t.id, label: tabLabel || t.label || 'Page' })
+      continue
+    }
+    const label = String(t.label || '')
+    if (noiseLabel.test(label)) {
+      const body = bodies[t.id]
+      // Prefer keeping whatever is already in the canonical tab; only adopt
+      // noise-tab body when canonical is empty (never overwrite real content).
+      if (isEmptyFormBody(canonicalBody) && !isEmptyFormBody(body)) {
+        canonicalBody = body
+      }
+      delete bodies[t.id]
+      continue
+    }
+    keep.push({ id: t.id, label: label || 'Page' })
+  }
+
+  if (!keep.some((t) => t.id === canonicalTabId)) {
+    keep.push({ id: canonicalTabId, label: tabLabel || 'Page' })
+  }
+  if (!isEmptyFormBody(canonicalBody)) bodies[canonicalTabId] = canonicalBody
+  else if (bodies[canonicalTabId] == null) bodies[canonicalTabId] = emptyFormBody()
+
+  return { tabs: keep, tabBodies: bodies }
+}
+
+function plainTextToFormBody(plain) {
+  const normalized = String(plain ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const lines = normalized.length === 0 ? [''] : normalized.split('\n')
+  const content = lines.map((line) => {
+    const paraId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()
+        : `P${Date.now().toString(36).toUpperCase()}`
+    const heading = line.match(/^##\s+(.+?)\s*$/)
+    const text = heading ? heading[1] : line
+    /** @type {Record<string, unknown>} */
+    const para = {
+      type: 'paragraph',
+      paraId,
+      content: [
+        {
+          type: 'run',
+          content: [{ type: 'text', text }],
+          formatting: {
+            fontSize: heading ? 30 : 22,
+            fontFamily: { ascii: 'Arial', hAnsi: 'Arial' },
+            ...(heading ? { bold: true, boldCs: true } : {}),
+          },
+        },
+      ],
+    }
+    if (heading) {
+      para.formatting = { styleId: 'Heading2' }
+    }
+    return para
+  })
+  return { content, plainFallback: normalized }
+}
+
+/** Combine per-field drafts into one page body with ## headings (oldest / top-of-page first). */
+function buildFormPagePlain(sections) {
+  const sorted = [...sections].sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order
+    return String(a.fieldKey).localeCompare(String(b.fieldKey))
+  })
+  // Strip prior "(n)" then renumber in sorted order so headings match page order.
+  const baseOf = (label) =>
+    formFieldLabel(label).replace(/\s*\(\d+\)\s*$/, '').trim() || 'Field'
+  const counts = new Map()
+  for (const s of sorted) {
+    const base = baseOf(s.label)
+    counts.set(base, (counts.get(base) || 0) + 1)
+  }
+  const seen = new Map()
+  if (sorted.length === 0) return ''
+  return sorted
+    .map((s) => {
+      const base = baseOf(s.label)
+      let label = base
+      if ((counts.get(base) || 0) > 1) {
+        const n = (seen.get(base) || 0) + 1
+        seen.set(base, n)
+        label = `${base} (${n})`
+      }
+      const body = String(s.text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      return `## ${label}\n\n${body}`.trimEnd()
+    })
+    .join('\n\n')
+}
+
+function parseFormWorkspace(json) {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return null
+  if (json.v !== 1 || !Array.isArray(json.tabs)) return null
+  const tabs = []
+  for (const t of json.tabs) {
+    if (!t || typeof t !== 'object') continue
+    if (typeof t.id !== 'string' || typeof t.label !== 'string') continue
+    tabs.push({ id: t.id, label: t.label })
+  }
+  if (tabs.length === 0) return null
+  const rawBodies =
+    json.tabBodies && typeof json.tabBodies === 'object' && !Array.isArray(json.tabBodies)
+      ? { ...json.tabBodies }
+      : {}
+  const activeId =
+    typeof json.activeId === 'string' && tabs.some((t) => t.id === json.activeId)
+      ? json.activeId
+      : tabs[0].id
+  return { v: 1, tabs, activeId, tabBodies: rawBodies }
+}
+
+function buildFormWorkspacePayload(tabs, activeId, tabBodies, opts = {}) {
+  const keepBodies = opts.keepBodies === true
+  const markFormSync = opts.markFormSync === true
+  /** @type {Record<string, unknown>} */
+  const payload = {
+    v: 1,
+    tabs,
+    activeId,
+    // Form pages always keep tabBodies so a later editor save / single-tab
+    // cleanup can't drop the only copy of field sections.
+    tabBodies: tabs.length > 1 || keepBodies ? tabBodies : {},
+  }
+  // Editor Live only replaces the open section when this matches the tab id.
+  if (markFormSync && typeof activeId === 'string' && activeId) {
+    payload.lastFormSyncTabId = activeId
+  }
+  return payload
+}
+
 async function createUserDocument(session, title) {
   const id = await supabaseRpc(session, 'create_user_document', {
     p_title: title || 'Untitled document',
@@ -1052,6 +1495,379 @@ async function syncDocumentBodyJson(session, documentId, body) {
     p_document_id: documentId,
     p_body: body,
   })
+}
+
+async function syncDocumentWorkspaceJson(session, documentId, workspace) {
+  await supabaseRpc(session, 'sync_document_workspace_json', {
+    p_document_id: documentId,
+    p_workspace: workspace,
+  })
+}
+
+async function fetchDocumentRow(session, documentId) {
+  const url = `${session.supabaseUrl}/rest/v1/documents?id=eq.${encodeURIComponent(
+    documentId,
+  )}&select=id,title,doc_body_json,workspace_json`
+  const res = await fetch(url, {
+    headers: {
+      apikey: session.anonKey,
+      Authorization: `Bearer ${session.accessToken}`,
+    },
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = text ? JSON.parse(text) : null
+  } catch {
+    json = null
+  }
+  if (!res.ok) {
+    throw new Error(text || `documents fetch ${res.status}`)
+  }
+  return Array.isArray(json) && json[0] ? json[0] : null
+}
+
+async function findFormDocByTitle(session, title) {
+  if (!title) return null
+  const url =
+    `${session.supabaseUrl}/rest/v1/documents?` +
+    `title=eq.${encodeURIComponent(title)}&deleted_at=is.null&` +
+    `select=id,title,doc_body_json,workspace_json&order=updated_at.desc&limit=1`
+  const res = await fetch(url, {
+    headers: {
+      apikey: session.anonKey,
+      Authorization: `Bearer ${session.accessToken}`,
+    },
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = text ? JSON.parse(text) : null
+  } catch {
+    json = null
+  }
+  if (!res.ok || !Array.isArray(json) || json.length === 0) return null
+  return json[0]
+}
+
+async function updateDocumentTitle(session, documentId, title) {
+  const url = `${session.supabaseUrl}/rest/v1/documents?id=eq.${encodeURIComponent(
+    documentId,
+  )}`
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: session.anonKey,
+      Authorization: `Bearer ${session.accessToken}`,
+      Prefer: 'return=minimal',
+    },
+    body: JSON.stringify({ title }),
+  })
+  if (!res.ok) {
+    const t = await res.text()
+    throw new Error(t || `title update ${res.status}`)
+  }
+}
+
+/**
+ * One cloud document per website (hostname).
+ * One workspace tab per webpage (Google Form id / path).
+ * Each input field is a ## section inside that page tab.
+ * Sync must only rewrite the active tab body — never siblings.
+ */
+async function ensureHostDocAndPageTab(
+  session,
+  { map, fieldKey, hostname, label, pagePath, pageTitle, fieldIndex },
+) {
+  const fieldEntry = map[fieldKey] || {}
+  const hostKey = hostMapKey(hostname)
+  const hostEntry = map[hostKey] || {}
+  const title = formHostTitle(hostname)
+  const pageKey = formPageKey(hostname, pagePath)
+  const pKey = pageMapKey(pageKey)
+  const pageEntry = map[pKey] || {}
+  const tabId = pageTabId(pageKey)
+  const tabLabel = formPageTabLabel(pageTitle, pagePath)
+
+  let documentId =
+    typeof hostEntry.documentId === 'string'
+      ? hostEntry.documentId
+      : typeof pageEntry.documentId === 'string'
+        ? pageEntry.documentId
+        : null
+
+  if (!documentId && typeof fieldEntry.documentId === 'string') {
+    // Reuse field→doc only when that field already belongs to this host doc.
+    if (!fieldEntry.hostname || fieldEntry.hostname === hostname) {
+      documentId = fieldEntry.documentId
+    }
+  }
+
+  if (!documentId) {
+    for (const [key, val] of Object.entries(map)) {
+      if (key === fieldKey || key.startsWith('__')) continue
+      if (val?.hostname === hostname && typeof val.documentId === 'string') {
+        documentId = val.documentId
+        break
+      }
+    }
+  }
+
+  if (!documentId) {
+    const remote = await findFormDocByTitle(session, title)
+    if (remote?.id) documentId = remote.id
+  }
+
+  if (!documentId) {
+    documentId = await createUserDocument(session, title)
+  }
+
+  const row = await fetchDocumentRow(session, documentId)
+  const workspace = parseFormWorkspace(row?.workspace_json)
+  const docBody =
+    row?.doc_body_json && typeof row.doc_body_json === 'object'
+      ? row.doc_body_json
+      : null
+
+  // Keep the host title stable (Form · docs.google.com), not the last form name.
+  if (row?.title && row.title !== title) {
+    try {
+      await updateDocumentTitle(session, documentId, title)
+    } catch {
+      /* non-fatal */
+    }
+  }
+
+  let tabs = workspace ? [...workspace.tabs] : []
+  /** @type {Record<string, unknown>} */
+  let tabBodies = workspace ? { ...workspace.tabBodies } : {}
+
+  // Drop only path-leaf junk tabs like "Viewform", never real form titles.
+  ;({ tabs, tabBodies } = collapseRedundantFormTabs(
+    tabs,
+    tabBodies,
+    tabId,
+    tabLabel,
+  ))
+  ;({ tabs, tabBodies } = pruneOrphanDefaultTabs(tabs, tabBodies))
+
+  // Migrate leftover per-form docs' single tabs (gform-*) into this host workspace
+  // by keeping their bodies under the canonical fp-* tab id when labels match.
+  for (const t of [...tabs]) {
+    if (!t?.id || t.id === tabId) continue
+    if (!String(t.id).startsWith('gform-')) continue
+    if (String(t.label || '') !== tabLabel) continue
+    if (tabBodies[tabId] == null && tabBodies[t.id] != null) {
+      tabBodies[tabId] = tabBodies[t.id]
+    }
+    delete tabBodies[t.id]
+    tabs = tabs.filter((x) => x.id !== t.id)
+  }
+
+  const hasTab = tabs.some((t) => t.id === tabId)
+  if (!hasTab) {
+    // Replace leftover editor "Tab 1" instead of keeping it beside form pages
+    // (it always showed the last-synced body and looked like a replace bug).
+    if (tabs.length === 1 && isOrphanDefaultTab(tabs[0])) {
+      const oldId = tabs[0].id
+      tabs = [{ id: tabId, label: tabLabel }]
+      const nextBodies = { ...tabBodies }
+      delete nextBodies[oldId]
+      nextBodies[tabId] = emptyFormBody()
+      tabBodies = nextBodies
+    } else {
+      // First extra real page: park existing doc body on the previous sole tab.
+      if (tabs.length === 1) {
+        const firstId = tabs[0].id
+        if (tabBodies[firstId] == null && docBody) {
+          tabBodies[firstId] = docBody
+        }
+      }
+      tabs.push({ id: tabId, label: tabLabel })
+      if (tabBodies[tabId] == null) tabBodies[tabId] = emptyFormBody()
+    }
+  } else {
+    tabs = tabs.map((t) => (t.id === tabId ? { id: t.id, label: tabLabel } : t))
+  }
+
+  if (tabs.length === 0) {
+    tabs = [{ id: tabId, label: tabLabel }]
+    tabBodies = { [tabId]: tabBodies[tabId] || docBody || emptyFormBody() }
+  }
+
+  // Missing sibling bodies stay empty — never copy docBody onto them.
+  for (const t of tabs) {
+    if (tabBodies[t.id] == null) tabBodies[t.id] = emptyFormBody()
+  }
+
+  const payload = buildFormWorkspacePayload(tabs, tabId, tabBodies, {
+    keepBodies: true,
+  })
+  await syncDocumentWorkspaceJson(session, documentId, payload)
+
+  const order = fieldSortOrder(fieldKey, fieldIndex, fieldEntry.order)
+
+  map[hostKey] = {
+    ...hostEntry,
+    documentId,
+    title,
+    hostname,
+    updatedAt: Date.now(),
+  }
+  map[pKey] = {
+    ...pageEntry,
+    documentId,
+    tabId,
+    pageKey,
+    pagePath,
+    pageTitle,
+    title: tabLabel,
+    hostname,
+    updatedAt: Date.now(),
+  }
+  map[fieldKey] = {
+    ...fieldEntry,
+    documentId,
+    tabId,
+    pageKey,
+    pagePath,
+    pageTitle,
+    title,
+    hostname,
+    label: formFieldLabel(label),
+    fieldIndex: typeof fieldIndex === 'number' ? fieldIndex : fieldEntry.fieldIndex,
+    order,
+    updatedAt: Date.now(),
+    plaintext:
+      typeof fieldEntry.plaintext === 'string' ? fieldEntry.plaintext : '',
+  }
+
+  return { documentId, tabId, title, pageKey, tabLabel }
+}
+
+/** Rebuild the page tab body from every field draft on that page. */
+async function syncFormPageFields(
+  session,
+  { map, documentId, tabId, pageKey, tabLabel, currentFieldKey },
+) {
+  /** @type {{ fieldKey: string, label: string, text: string, order: number }[]} */
+  const sections = []
+  for (const [key, val] of Object.entries(map)) {
+    if (!val || typeof val !== 'object') continue
+    if (key.startsWith('__')) continue
+    // Strict page match — only fields from this webpage. Never use bare tabId
+    // (stale tabIds were pulling Profile fields into the Application tab).
+    let samePage = false
+    if (key === currentFieldKey) {
+      samePage = true
+    } else {
+      const valPageKey =
+        typeof val.pageKey === 'string' && val.pageKey
+          ? val.pageKey
+          : typeof val.hostname === 'string' && typeof val.pagePath === 'string'
+            ? formPageKey(val.hostname, val.pagePath)
+            : ''
+      samePage = Boolean(valPageKey && valPageKey === pageKey)
+    }
+    if (!samePage) continue
+    sections.push({
+      fieldKey: key,
+      label: formFieldLabel(val.label || 'Field'),
+      text: typeof val.plaintext === 'string' ? val.plaintext : '',
+      order: fieldSortOrder(key, val.fieldIndex, val.order),
+    })
+  }
+
+  // Hard guarantee: never drop the field we were asked to sync.
+  if (
+    currentFieldKey &&
+    map[currentFieldKey] &&
+    !sections.some((s) => s.fieldKey === currentFieldKey)
+  ) {
+    const val = map[currentFieldKey]
+    sections.push({
+      fieldKey: currentFieldKey,
+      label: formFieldLabel(val.label || 'Field'),
+      text: typeof val.plaintext === 'string' ? val.plaintext : '',
+      order: fieldSortOrder(currentFieldKey, val.fieldIndex, val.order),
+    })
+  }
+
+  if (sections.length === 0) {
+    throw new Error('syncFormPageFields: no field sections to write')
+  }
+
+  const plain = buildFormPagePlain(sections)
+  const body = plainTextToFormBody(plain)
+
+  const row = await fetchDocumentRow(session, documentId)
+  const workspace = parseFormWorkspace(row?.workspace_json)
+  const docBody =
+    row?.doc_body_json && typeof row.doc_body_json === 'object'
+      ? row.doc_body_json
+      : null
+
+  let tabs = workspace ? [...workspace.tabs] : []
+  /** @type {Record<string, unknown>} */
+  let tabBodies = workspace ? { ...workspace.tabBodies } : {}
+
+  ;({ tabs, tabBodies } = collapseRedundantFormTabs(
+    tabs,
+    tabBodies,
+    tabId,
+    tabLabel || 'Page',
+  ))
+
+  if (!tabs.some((t) => t.id === tabId)) {
+    if (tabs.length === 1) {
+      const firstId = tabs[0].id
+      if (tabBodies[firstId] == null && docBody) tabBodies[firstId] = docBody
+    }
+    tabs.push({ id: tabId, label: tabLabel || 'Page' })
+  } else if (tabLabel) {
+    tabs = tabs.map((t) =>
+      t.id === tabId ? { id: t.id, label: tabLabel } : t,
+    )
+  }
+
+  // Write ONLY the active form tab. Sibling tabs keep whatever they already
+  // have — never copy docBody onto them (that was replacing every form with
+  // the last one synced).
+  const nextBodies = { ...tabBodies }
+  for (const t of tabs) {
+    if (t.id === tabId) continue
+    if (nextBodies[t.id] == null) nextBodies[t.id] = emptyFormBody()
+  }
+  nextBodies[tabId] = body
+
+  ;({ tabs, tabBodies } = collapseRedundantFormTabs(
+    tabs,
+    nextBodies,
+    tabId,
+    tabLabel || 'Page',
+  ))
+  // Re-apply after collapse so noise-merge can't clobber this sync.
+  tabBodies[tabId] = body
+
+  ;({ tabs, tabBodies } = pruneOrphanDefaultTabs(tabs, tabBodies))
+  // Ensure the tab we just wrote survived prune.
+  if (!tabs.some((t) => t.id === tabId)) {
+    tabs = [...tabs, { id: tabId, label: tabLabel || 'Page' }]
+  }
+  tabBodies[tabId] = body
+
+  await syncDocumentWorkspaceJson(
+    session,
+    documentId,
+    buildFormWorkspacePayload(tabs, tabId, tabBodies, {
+      keepBodies: true,
+      markFormSync: true,
+    }),
+  )
+  // Bump text_sync_revision so the open editor can Live-apply THIS tab only
+  // (DocxEditorApp gates on workspace.lastFormSyncTabId === open tab).
+  await syncDocumentBodyJson(session, documentId, body)
 }
 
 async function insertFlaggedPaste(session, { documentId, sourcePageUrl, pastedText }) {
@@ -1165,7 +1981,15 @@ async function logPlatformAutofillAcceptance(session, { documentId, acceptedText
 
 async function persistFormAgentMessage(
   session,
-  { messageId, documentId, sessionId, role, content, countTowardQuota },
+  {
+    messageId,
+    documentId,
+    sessionId,
+    role,
+    content,
+    workspaceTabId,
+    countTowardQuota,
+  },
 ) {
   const rowId =
     typeof messageId === 'string' &&
@@ -1174,6 +1998,10 @@ async function persistFormAgentMessage(
     )
       ? messageId
       : crypto.randomUUID()
+  const tabId =
+    typeof workspaceTabId === 'string' && workspaceTabId
+      ? workspaceTabId
+      : 'form-copilot'
 
   const url = `${session.supabaseUrl}/rest/v1/document_agent_messages`
   const res = await fetch(url, {
@@ -1193,7 +2021,7 @@ async function persistFormAgentMessage(
       content: String(content || ''),
       tool_calls: null,
       model: null,
-      workspace_tab_id: 'form-copilot',
+      workspace_tab_id: tabId,
     }),
   })
   if (!res.ok) {
@@ -1218,7 +2046,7 @@ async function persistFormAgentMessage(
         provider: 'openai',
         feature: 'agent',
         approx_tokens: approxTokens,
-        workspace_tab_id: 'form-copilot',
+        workspace_tab_id: tabId,
       }),
     })
     if (!usageRes.ok) {

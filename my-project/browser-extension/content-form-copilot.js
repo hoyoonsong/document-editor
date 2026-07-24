@@ -3,7 +3,17 @@
  * Drafts restore into the form after reload even when the host site does not save.
  */
 ;(() => {
-  if (window.__jocumentFormCopilot) return
+  // Tie the install guard to this extension id so a Reload on chrome://extensions
+  // can re-inject after the previous content-script context dies.
+  let extId = ''
+  try {
+    extId = chrome?.runtime?.id || ''
+  } catch {
+    extId = ''
+  }
+  if (!extId) return
+  if (window.__jocumentFormCopilotId === extId) return
+  window.__jocumentFormCopilotId = extId
   window.__jocumentFormCopilot = true
 
   const HOST_ATTR = 'data-jocument-form-copilot'
@@ -13,6 +23,8 @@
   const EMAIL_CUES = /\b(e-?mail|email\s*address|emailaddress|user_?email)\b/i
   const EMAIL_HOST =
     /(^|\.)(outlook\.(office|live|cloud)\.|office\.com|mail\.google\.com|gmail\.com|mail\.yahoo\.com|proton\.me|icloud\.com)/i
+  const FIELD_SEL =
+    'textarea, input, [contenteditable="true"], [contenteditable=""], [role="textbox"]'
 
   /** @type {WeakMap<Element, HTMLElement>} */
   const badgeByField = new WeakMap()
@@ -31,7 +43,6 @@
   /** User-resized panel size (persists while page open). Editor column only. */
   let panelSize = { w: 0, h: 0 }
   let resizeState = null
-  let autoOpenedFor = null
   /** Cursor-style agent sidebar attached to the right of the editor panel. */
   let agentSidebarOpen = false
   let agentSidebarWidth = 280
@@ -62,6 +73,20 @@
     }
   }
 
+  function isPromptLikeLabel(text) {
+    const t = String(text || '').trim()
+    if (!t) return true
+    // Placeholders / instructions — not field titles.
+    if (
+      /^(type|enter|write|tell us|describe|share|please)\b/i.test(t) ||
+      /\bhere\.\.\.\s*$/i.test(t) ||
+      (t.length > 48 && /\.\.\.$/.test(t))
+    ) {
+      return true
+    }
+    return false
+  }
+
   function nearbyLabelText(el) {
     const parts = []
     const push = (t) => {
@@ -70,7 +95,8 @@
     }
 
     push(attr(el, 'aria-label'))
-    push(attr(el, 'placeholder'))
+    // Intentionally skip placeholder — it pollutes titles
+    // ("Write your personal statement here..." + "Personal Statement").
     push(attr(el, 'name'))
     push(attr(el, 'id'))
     push(attr(el, 'autocomplete'))
@@ -126,6 +152,9 @@
     return nearbyLabelText(el)
   }
 
+  /** @type {WeakMap<Element, string>} */
+  const fieldKeyCache = new WeakMap()
+
   function shortDomPath(el) {
     const parts = []
     let cur = el
@@ -137,6 +166,15 @@
       let seg = tag
       if (id) seg += `#${id.slice(0, 40)}`
       else if (name) seg += `[name=${name.slice(0, 40)}]`
+      // Sibling index so three identical "Long Answer" boxes don't share a key.
+      if (cur.parentElement) {
+        const kids = [...cur.parentElement.children].filter(
+          (c) => c.tagName === cur.tagName,
+        )
+        if (kids.length > 1) {
+          seg += `:nth(${kids.indexOf(cur)})`
+        }
+      }
       parts.unshift(seg)
       cur = cur.parentElement
       depth++
@@ -144,48 +182,169 @@
     return parts.join('>')
   }
 
-  function stableFieldKey(el) {
+  function fieldIdentity(el) {
     const name = attr(el, 'name')
     const id = attr(el, 'id')
     const aria = attr(el, 'aria-label')
-    const local = name || id || aria || shortDomPath(el)
-    return `${location.origin}|${location.pathname}|${local}`
+    return name || id || aria || shortDomPath(el)
+  }
+
+  function listEligibleInDocument() {
+    /** @type {Element[]} */
+    const out = []
+    document.querySelectorAll(FIELD_SEL).forEach((n) => {
+      if (isEligibleField(n)) out.push(n)
+    })
+    return out
+  }
+
+  function stableFieldKey(el) {
+    const cached = fieldKeyCache.get(el)
+    if (cached) return cached
+    const identity = fieldIdentity(el)
+    const all = listEligibleInDocument()
+    let sameIdx = 0
+    for (const f of all) {
+      if (f === el) break
+      if (fieldIdentity(f) === identity) sameIdx++
+    }
+    const key = `${location.origin}|${location.pathname}|${identity}|#${sameIdx}`
+    fieldKeyCache.set(el, key)
+    return key
   }
 
   function pagePrefix() {
     return `${location.origin}|${location.pathname}|`
   }
 
-  function fieldLabel(el) {
-    const aria = attr(el, 'aria-label')
-    if (aria && aria.toLowerCase() !== 'your answer') return aria.slice(0, 120)
+  function pagePathname() {
+    try {
+      return location.pathname || '/'
+    } catch {
+      return '/'
+    }
+  }
 
-    // Prefer a nearby question heading over generic "Your answer"
+  function cleanFieldLabel(raw) {
+    return String(raw || '')
+      .replace(/\s+/g, ' ')
+      .replace(/\*+\s*$/g, '')
+      .trim()
+      .slice(0, 120)
+  }
+
+  function googleFormsQuestionTitle(el) {
+    const item =
+      el.closest?.(
+        '[role="listitem"], .freebirdFormviewerViewItemsItemItem, [class*="QuestionItem"]',
+      ) || null
+    const roots = [item, el.parentElement].filter(Boolean)
+    for (const root of roots) {
+      const q = root.querySelector?.(
+        '[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, [class*="QuestionTitle"]',
+      )
+      if (!q) continue
+      const t = cleanFieldLabel(q.textContent)
+      if (t && t.length <= 80 && t.toLowerCase() !== 'your answer') return t
+    }
     let node = el.parentElement
     for (let depth = 0; depth < 6 && node; depth++) {
       const q = node.querySelector?.(
         '[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, [class*="QuestionTitle"]',
       )
       if (q && !q.contains(el)) {
-        const t = (q.textContent || '').replace(/\s+/g, ' ').trim()
-        if (t) return t.slice(0, 120)
-      }
-      const prev = node.previousElementSibling
-      if (prev) {
-        const t = (prev.textContent || '').replace(/\s+/g, ' ').trim()
-        if (t && t.length > 1 && t.toLowerCase() !== 'your answer') {
-          return t.slice(0, 120)
-        }
+        const t = cleanFieldLabel(q.textContent)
+        if (t && t.length <= 80 && t.toLowerCase() !== 'your answer') return t
       }
       node = node.parentElement
     }
+    return ''
+  }
 
-    const near = nearbyLabelText(el)
-    const first = near.split(/\s{2,}|\n/)[0] || near
-    if (first && first.length > 1) return first.slice(0, 120)
+  function fieldLabelBase(el) {
+    // Google Forms: aria is always "Your answer"; use the question title only.
+    if (isGoogleFormsHost()) {
+      return googleFormsQuestionTitle(el) || 'Answer'
+    }
+
+    /** @type {string[]} */
+    const candidates = []
+    const consider = (raw, maxLen = 60) => {
+      const t = cleanFieldLabel(raw)
+      if (!t || t.length < 2 || t.length > maxLen) return
+      if (t.toLowerCase() === 'your answer') return
+      if (isPromptLikeLabel(t)) return
+      candidates.push(t)
+    }
+
+    const parentLabel = el.closest?.('label')
+    if (parentLabel) {
+      const clone = parentLabel.cloneNode(true)
+      clone.querySelectorAll?.('input, textarea, select, button')?.forEach((n) => n.remove())
+      consider(clone.textContent)
+    }
+
+    if (el.id) {
+      try {
+        const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`)
+        if (lab) consider(lab.textContent)
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const labelledBy = attr(el, 'aria-labelledby')
+    if (labelledBy) {
+      for (const id of labelledBy.split(/\s+/)) {
+        const lab = document.getElementById(id)
+        if (lab) consider(lab.textContent)
+      }
+    }
+
+    let sib = el.previousElementSibling
+    for (let i = 0; i < 4 && sib; i++) {
+      const tag = sib.tagName?.toLowerCase?.() || ''
+      if (tag === 'label' || tag === 'span' || tag === 'p' || tag === 'div' || /^h[1-6]$/.test(tag)) {
+        // Prefer short labels ("Long Answer", "Personal Statement")
+        consider(sib.textContent, 60)
+      }
+      sib = sib.previousElementSibling
+    }
+
+    const aria = attr(el, 'aria-label')
+    if (aria) consider(aria)
+
+    let node = el.parentElement
+    for (let depth = 0; depth < 4 && node; depth++) {
+      const q = node.querySelector?.(
+        '[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, [class*="QuestionTitle"], [class*="FieldLabel"], [class*="field-label"]',
+      )
+      if (q && !q.contains(el)) consider(q.textContent)
+      node = node.parentElement
+    }
+
+    // Prefer the shortest real label (field name), not a long instruction blob.
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.length - b.length)
+      return candidates[0]
+    }
+
     const ph = attr(el, 'placeholder')
-    if (ph) return ph.slice(0, 120)
+    if (ph && !isPromptLikeLabel(ph)) {
+      const t = cleanFieldLabel(ph)
+      if (t && t.length < 80) return t
+    }
+
     return el.tagName?.toLowerCase?.() || 'field'
+  }
+
+  function fieldLabel(el) {
+    const base = fieldLabelBase(el) || 'Field'
+    const all = listEligibleInDocument()
+    const same = all.filter((f) => fieldLabelBase(f) === base)
+    if (same.length <= 1) return base
+    const n = same.indexOf(el) + 1
+    return `${base} (${n})`
   }
 
   function isEmailField(el) {
@@ -232,66 +391,100 @@
     return true
   }
 
-  function shouldAutoOpen(el) {
-    return isEmailField(el) || isEmailComposeBody(el)
-  }
-
-  function isExcludedInput(el) {
+  function isExcludedInput(el, { formHost = false } = {}) {
     if (!(el instanceof HTMLInputElement)) return false
     const type = (el.type || 'text').toLowerCase()
-    if (
-      [
-        'password',
-        'search',
-        'tel',
-        'number',
-        'hidden',
-        'checkbox',
-        'radio',
-        'file',
-        'submit',
-        'button',
-        'reset',
-        'image',
-        'range',
-        'color',
-        'date',
-        'datetime-local',
-        'month',
-        'week',
-        'time',
-        'url',
-      ].includes(type)
-    ) {
-      return true
-    }
-    // Phone-ish text fields
-    if (PHONE_CUES.test(fieldMetaText(el))) return true
+    // On dedicated form pages, keep short text / tel / number / email so blanks
+    // and addresses sync as ## sections. Elsewhere stay essay/email-only.
+    const alwaysSkip = [
+      'password',
+      'search',
+      'hidden',
+      'checkbox',
+      'radio',
+      'file',
+      'submit',
+      'button',
+      'reset',
+      'image',
+      'range',
+      'color',
+      'date',
+      'datetime-local',
+      'month',
+      'week',
+      'time',
+    ]
+    const nonFormSkip = ['tel', 'number', 'url']
+    if (alwaysSkip.includes(type)) return true
+    if (!formHost && nonFormSkip.includes(type)) return true
+    if (!formHost && PHONE_CUES.test(fieldMetaText(el))) return true
     return false
   }
 
-  /** Writable form surfaces we help save across reloads. */
-  function isEligibleField(el) {
-    if (!el || el.nodeType !== 1) return false
-    if (isEditorDocumentPage()) return false
-    if (el.closest?.(`#${BADGE_HOST_ID}, #${PANEL_HOST_ID}`)) return false
-    if (el.hasAttribute?.(HOST_ATTR)) return false
-
-    if (isEmailComposeBody(el)) return true
-
-    if (el instanceof HTMLInputElement) {
-      if (isExcludedInput(el)) return false
-      if (isEmailField(el)) return true
-      const type = (el.type || 'text').toLowerCase()
-      if (type !== 'text' && type !== '') return false
-      const rect = el.getBoundingClientRect()
-      return rect.width >= 80 && rect.height >= 18
+  function isGoogleFormsHost() {
+    try {
+      if (/(^|\.)forms\.google\.com$/i.test(location.hostname)) return true
+      return (
+        /(^|\.)docs\.google\.com$/i.test(location.hostname) &&
+        /\/forms\//i.test(location.pathname)
+      )
+    } catch {
+      return false
     }
+  }
 
+  /** Achilles /fillout /apply-style pages where every visible input matters. */
+  function isDedicatedFormHost() {
+    try {
+      const h = location.hostname || ''
+      const p = location.pathname || ''
+      if (isGoogleFormsHost()) return true
+      if (/(^|\.)forms\./i.test(h)) return true
+      if (/typeform|fillout|tally\.so|jotform|airtable|neopply/i.test(h)) return true
+      if (/\/f\/|\/forms?\/|\/apply\b|\/viewform\b/i.test(p)) return true
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  /** Google Forms answer widgets (short + paragraph) — always copilot targets. */
+  function isGoogleFormsAnswerField(el) {
+    if (!isGoogleFormsHost()) return false
+    if (!(el instanceof HTMLElement)) return false
+    if (el instanceof HTMLInputElement) {
+      if (isExcludedInput(el, { formHost: true })) return false
+      const type = (el.type || 'text').toLowerCase()
+      return type === 'text' || type === '' || type === 'email'
+    }
+    if (el instanceof HTMLTextAreaElement) {
+      return !el.disabled && !el.readOnly
+    }
+    // Forms sometimes wraps the control; aria-label is almost always "Your answer".
+    const aria = attr(el, 'aria-label').toLowerCase()
+    if (aria === 'your answer' || aria.includes('your answer')) return true
+    return Boolean(
+      el.closest?.(
+        '[role="listitem"], .freebirdFormviewerViewItemsItemItem, [class*="QuestionItem"]',
+      ) &&
+        (el.isContentEditable || attr(el, 'role').toLowerCase() === 'textbox'),
+    )
+  }
+
+  /** Multi-line / essay surfaces — not short name/phone/address inputs. */
+  function isEssayLikeField(el) {
     if (el instanceof HTMLTextAreaElement) {
       if (el.disabled || el.readOnly) return false
+      const rows = Number(el.rows) || 0
       const rect = el.getBoundingClientRect()
-      return rect.width >= 40 && rect.height >= 24
+      if (rect.width < 80) return false
+      // Google Forms sets rows="1" and sizes via CSS — don't require rows>=3.
+      if (rows >= 2) return true
+      if (rect.height >= 40) return true
+      // Still treat wide textareas as essay-like (grow-on-type hosts).
+      if (rect.width >= 200) return true
+      return false
     }
 
     if (el instanceof HTMLElement && el.isContentEditable) {
@@ -301,26 +494,76 @@
       )
       if (parentEdit && parentEdit !== el) return false
       const rect = el.getBoundingClientRect()
-      return rect.width >= 100 && rect.height >= 40
+      return rect.width >= 160 && rect.height >= 72
     }
 
     if (el instanceof HTMLElement && attr(el, 'role').toLowerCase() === 'textbox') {
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return false
       const rect = el.getBoundingClientRect()
-      return rect.width >= 100 && rect.height >= 40
+      return rect.width >= 160 && rect.height >= 72
     }
 
     return false
   }
 
+  /**
+   * Writable long-form surfaces + email. On dedicated form hosts, also short
+   * text/tel/number inputs so blank fields become ## sections.
+   */
+  function isEligibleField(el) {
+    if (!el || el.nodeType !== 1) return false
+    if (isEditorDocumentPage()) return false
+    if (el.closest?.(`#${BADGE_HOST_ID}, #${PANEL_HOST_ID}`)) return false
+    if (el.hasAttribute?.(HOST_ATTR)) return false
+
+    if (isEmailComposeBody(el)) return true
+    if (isGoogleFormsAnswerField(el)) return true
+
+    const formHost = isDedicatedFormHost()
+    if (el instanceof HTMLInputElement) {
+      if (isExcludedInput(el, { formHost })) return false
+      if (formHost) {
+        const type = (el.type || 'text').toLowerCase()
+        return (
+          type === 'text' ||
+          type === '' ||
+          type === 'email' ||
+          type === 'tel' ||
+          type === 'number' ||
+          type === 'url'
+        )
+      }
+      // Non-form pages: single-line text inputs stay off (name/address noise).
+      return isEmailField(el)
+    }
+
+    return isEssayLikeField(el)
+  }
+
+  /** Snapshot every eligible field on this page (including empty blanks). */
+  function collectPageFields() {
+    const all = listEligibleInDocument()
+    return all.map((field, fieldIndex) => ({
+      fieldKey: stableFieldKey(field),
+      label: fieldLabel(field),
+      plaintext: readFieldText(field),
+      fieldIndex,
+    }))
+  }
+
   function resolveFieldFromEventTarget(t) {
     if (!(t instanceof Element)) return null
     if (isEligibleField(t)) return t
-    const nested =
-      t.closest?.(
-        'textarea, input, [contenteditable="true"], [contenteditable=""], [role="textbox"]',
-      ) || null
-    if (nested && isEligibleField(nested)) return nested
+    // Ancestors (click landed on inner node of a textbox host)
+    const up =
+      t.closest?.(FIELD_SEL) || null
+    if (up && isEligibleField(up)) return up
+    // Descendants (Google Forms often focuses/clicks a wrapper around textarea)
+    const down = t.querySelector?.(FIELD_SEL) || null
+    if (down && isEligibleField(down)) return down
+    const near = t.closest?.('[role="listitem"], [class*="Question"], [class*="form-field"]')
+    const inQuestion = near?.querySelector?.(FIELD_SEL) || null
+    if (inQuestion && isEligibleField(inQuestion)) return inQuestion
     return null
   }
 
@@ -410,15 +653,19 @@
     `
     shadow.appendChild(style)
     shadow.appendChild(btn)
-    btn.addEventListener('mousedown', (e) => {
+    const openFromBadge = (e) => {
       e.preventDefault()
       e.stopPropagation()
-    })
-    btn.addEventListener('click', (e) => {
-      e.preventDefault()
-      e.stopPropagation()
-      openPanel(field)
-    })
+      try {
+        openPanel(field)
+      } catch (err) {
+        console.error('[jocument-form-copilot] openPanel failed', err)
+      }
+    }
+    // pointerdown: more reliable than click on Google Forms (site may swallow click).
+    btn.addEventListener('pointerdown', openFromBadge)
+    btn.addEventListener('mousedown', openFromBadge)
+    btn.addEventListener('click', openFromBadge)
     host.appendChild(wrap)
     badgeByField.set(field, wrap)
     allBadges.add(wrap)
@@ -531,6 +778,17 @@
     let host = document.getElementById(PANEL_HOST_ID)
     if (host) return host
 
+    let editorUrl = ''
+    try {
+      editorUrl = chrome.runtime.getURL('form-editor.html')
+    } catch (err) {
+      console.error(
+        '[jocument-form-copilot] extension context invalidated — reload the extension and refresh this tab',
+        err,
+      )
+      throw err
+    }
+
     host = document.createElement('div')
     host.id = PANEL_HOST_ID
     host.setAttribute(HOST_ATTR, '1')
@@ -544,7 +802,7 @@
     frame.title = 'Jocument form editor'
     frame.allow = 'clipboard-write'
     frame.style.cssText = 'flex:1;width:100%;border:0;background:#fbfaf7;min-height:0;'
-    frame.src = chrome.runtime.getURL('form-editor.html')
+    frame.src = editorUrl
     frame.addEventListener('load', () => postInitToFrame())
 
     const handle = document.createElement('div')
@@ -659,7 +917,9 @@
 
   function isGoogleDocsHost() {
     try {
-      return /(^|\.)docs\.google\.com$/i.test(location.hostname)
+      // Real Docs editor only — not Forms/Sheets/etc. on the same host.
+      if (!/(^|\.)docs\.google\.com$/i.test(location.hostname)) return false
+      return /\/document\//i.test(location.pathname)
     } catch {
       return false
     }
@@ -667,6 +927,7 @@
 
   function isLongFormSurface(field) {
     if (isGoogleDocsHost()) return true
+    if (isGoogleFormsHost()) return true
     if (isEmailComposeBody(field)) return true
     if (field instanceof HTMLTextAreaElement) {
       const rows = Number(field.rows) || 0
@@ -723,7 +984,8 @@
     panelTarget = { field, fieldKey, isEmail, label }
     dirtyCloseText = readFieldText(field)
     agentSidebarOpen = false
-    bumpOutsideCloseSuppress(600)
+    // Long enough to cover Google Forms' post-click focus/layout churn.
+    bumpOutsideCloseSuppress(1200)
 
     panelSize = defaultPanelSize(field)
 
@@ -734,6 +996,12 @@
     if (badge) badge.style.display = 'none'
     positionPanel(field)
     postInitToFrame()
+  }
+
+  function fieldIndexOnPage(el) {
+    const all = listEligibleInDocument()
+    const idx = all.indexOf(el)
+    return idx >= 0 ? idx : 0
   }
 
   function postInitToFrame() {
@@ -747,9 +1015,12 @@
         isEmail,
         label,
         hostname: location.hostname,
+        pagePath: pagePathname(),
         pageUrl: location.href,
         pageTitle: document.title || '',
+        fieldIndex: fieldIndexOnPage(field),
         initialText: readFieldText(field),
+        pageFields: collectPageFields(),
         layout: 'expanded',
       },
       '*',
@@ -768,7 +1039,6 @@
     const field = panelTarget?.field || null
     panelTarget = null
     dirtyCloseText = null
-    autoOpenedFor = null
     agentSidebarOpen = false
     if (field) showBadgeFor(field)
     else if (activeField) showBadgeFor(activeField)
@@ -784,7 +1054,9 @@
             plaintext: text,
             label: target.label,
             hostname: location.hostname,
-            title: `Form · ${location.hostname} · ${target.label}`.slice(0, 120),
+            pagePath: pagePathname(),
+            fieldIndex: target.field ? fieldIndexOnPage(target.field) : undefined,
+            title: `Form · ${location.hostname}`.slice(0, 120),
           },
           () => {
             void chrome.runtime.lastError
@@ -809,24 +1081,30 @@
 
   function onFieldActivate(field) {
     if (!field) return
+    // Badge only — open when the user clicks J (never auto-popup on focus).
     showBadgeFor(field)
-    if (!shouldAutoOpen(field)) return
-    if (panelTarget?.field === field) return
-    if (autoOpenedFor === field) return
-    autoOpenedFor = field
-    setTimeout(() => openPanel(field), 50)
   }
 
   function collectEligibleFields(root) {
     /** @type {Element[]} */
     const out = []
-    const nodes = root.querySelectorAll(
-      'textarea, input, [contenteditable="true"], [contenteditable=""], [role="textbox"]',
-    )
-    nodes.forEach((n) => {
+    root.querySelectorAll(FIELD_SEL).forEach((n) => {
       if (isEligibleField(n)) out.push(n)
     })
     return out
+  }
+
+  /** On Google Forms, surface the badge even before a perfect focus event. */
+  function scanGoogleFormsBadges() {
+    if (!isGoogleFormsHost()) return
+    const fields = collectEligibleFields(document)
+    const ae = document.activeElement
+    const focused = resolveFieldFromEventTarget(ae)
+    if (focused) {
+      showBadgeFor(focused)
+      return
+    }
+    if (fields[0]) showBadgeFor(fields[0])
   }
 
   function restoreDrafts() {
@@ -837,13 +1115,13 @@
           if (chrome.runtime.lastError || !resp?.ok || !resp.drafts) return
           const drafts = resp.drafts
           const fields = collectEligibleFields(document)
+          // Exact fieldKey only — never broadcast one draft onto every "Long Answer".
           for (const field of fields) {
             if (restoredFields.has(field)) continue
             const key = stableFieldKey(field)
             const draft = drafts[key]
             if (!draft?.plaintext) continue
             const current = readFieldText(field).trim()
-            // Only fill empty fields so we don't clobber in-progress typing
             if (current) {
               restoredFields.add(field)
               continue
@@ -938,9 +1216,11 @@
 
   const mo = new MutationObserver(() => {
     restoreDrafts()
+    if (panelTarget) return
     const ae = document.activeElement
     const field = resolveFieldFromEventTarget(ae)
     if (field) showBadgeFor(field)
+    else scanGoogleFormsBadges()
   })
   try {
     mo.observe(document.documentElement, { childList: true, subtree: true })
@@ -952,6 +1232,8 @@
   setTimeout(restoreDrafts, 300)
   setTimeout(restoreDrafts, 1200)
   setTimeout(restoreDrafts, 3000)
+  setTimeout(scanGoogleFormsBadges, 400)
+  setTimeout(scanGoogleFormsBadges, 1500)
 
   chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'PING_FORM_COPILOT') {

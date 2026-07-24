@@ -68,6 +68,8 @@ type AuthPayload = {
 
 type Props = {
   documentId: string | null
+  /** Real workspace tab id for this form field (falls back to form-copilot). */
+  workspaceTabId?: string | null
   fieldLabel: string
   getFieldText: () => string
   editorRef: RefObject<Editor | null>
@@ -272,6 +274,7 @@ export class FormAgentErrorBoundary extends Component<
 
 export function FormAgentSidebar({
   documentId,
+  workspaceTabId = null,
   fieldLabel,
   getFieldText,
   editorRef,
@@ -304,6 +307,8 @@ export function FormAgentSidebar({
   fieldLabelRef.current = fieldLabel
   const documentIdRef = useRef(documentId)
   documentIdRef.current = documentId
+  const workspaceTabIdRef = useRef(workspaceTabId)
+  workspaceTabIdRef.current = workspaceTabId
   const onEditsAppliedRef = useRef(onEditsApplied)
   onEditsAppliedRef.current = onEditsApplied
   const chatRef = useRef<{
@@ -454,7 +459,7 @@ export function FormAgentSidebar({
           content: assistant.text,
           tool_calls: toolCallsForStorage(assistant.toolCalls) ?? null,
           model: null,
-          workspace_tab_id: 'form-copilot',
+          workspace_tab_id: workspaceTabIdRef.current || 'form-copilot',
           created_at: new Date().toISOString(),
         }
         allRowsRef.current = [...allRowsRef.current, row]
@@ -467,6 +472,7 @@ export function FormAgentSidebar({
           sessionId: sessionIdRef.current,
           role: 'assistant',
           content: assistant.text,
+          workspaceTabId: workspaceTabIdRef.current || 'form-copilot',
           countTowardQuota: true,
         })
       }
@@ -646,7 +652,7 @@ export function FormAgentSidebar({
           content: text,
           tool_calls: null,
           model: null,
-          workspace_tab_id: 'form-copilot',
+          workspace_tab_id: workspaceTabIdRef.current || 'form-copilot',
           created_at: new Date().toISOString(),
         }
         allRowsRef.current = [...allRowsRef.current, row]
@@ -666,6 +672,7 @@ export function FormAgentSidebar({
           sessionId: sessionIdRef.current,
           role: 'user',
           content: text,
+          workspaceTabId: workspaceTabIdRef.current || 'form-copilot',
           countTowardQuota: false,
         })
       } else {

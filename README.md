@@ -4,10 +4,10 @@
 
 A cloud document editor with AI writing assistance and classroom-friendly transparency — built on a real `.docx` engine, not a plain text box.
 
-| | |
-|---|---|
-| **Live app** | Deploy via [Vercel](#getting-started) (see `vercel.json`) |
-| **Repo** | [github.com/hoyoonsong/document-editor](https://github.com/hoyoonsong/document-editor) |
+|                        |                                                                                                     |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| **Live app**           | Deploy via [Vercel](#getting-started) (see `vercel.json`)                                           |
+| **Repo**               | [github.com/hoyoonsong/document-editor](https://github.com/hoyoonsong/document-editor)              |
 | **Development period** | May 10 – June 4, 2026 (see [commit history](https://github.com/hoyoonsong/document-editor/commits)) |
 
 ---
@@ -44,11 +44,11 @@ npm run dev          # Vite dev server (default http://localhost:5173)
 
 Dev-only API routes are provided by Vite plugins in `my-project/vite.devPlugins.ts`:
 
-| Route | Backend | Model |
-|---|---|---|
-| `/api/agent-chat` | `my-project/server/agentChat.ts` | OpenAI |
-| `/api/autofill` | `my-project/server/autofill.ts` | Groq |
-| `/api/suggest-title` | `my-project/server/suggestTitle.ts` | Groq |
+| Route                | Backend                             | Model  |
+| -------------------- | ----------------------------------- | ------ |
+| `/api/agent-chat`    | `my-project/server/agentChat.ts`    | OpenAI |
+| `/api/autofill`      | `my-project/server/autofill.ts`     | Groq   |
+| `/api/suggest-title` | `my-project/server/suggestTitle.ts` | Groq   |
 
 ### Production (Supabase Edge Functions)
 
@@ -98,7 +98,7 @@ The app depends on the editor packages via local `file:` paths in `my-project/pa
 
 **Problem.** Generative AI is causing the legacy systems of education to collapse. Many essay based humanities classes are now shifting to exams for the first time and already existing exam classes are putting more weight on exams in final grading. As a humanities student, this is a tragic loss for students down the road as essay writing is in my opinion one of the best ways to assess knowledge and develop critical thinking. The distrust between students and teachers are at an all time high, while technology companies are emphasizing that this is the best time for education technology and are calling on schools to embed these new emerging technologies. This tool meets the best of both worlds where Teachers are given the transparency they need and writers utilize AI to streamline their processes.
 
-**Motivation.** The product tagline — *"Programmers have Cursor. Writers have Jocument."* — reflects the insight that writing deserves the same kind of in-context AI assistance developers get from agentic coding tools, without sacrificing document fidelity or auditability.
+**Motivation.** The product tagline — _"Programmers have Cursor. Writers have Jocument."_ — reflects the insight that writing deserves the same kind of in-context AI assistance developers get from agentic coding tools, without sacrificing document fidelity or auditability.
 
 **Approach.** Rather than building a document engine from scratch, we forked and extended [eigenpal/docx-js-editor](https://github.com/eigenpal/docx-js-editor) (a client-side OOXML editor) and layered:
 
@@ -112,15 +112,15 @@ The app depends on the editor packages via local `file:` paths in `my-project/pa
 
 **What was built.** A functional, deployable web application — not a prototype mockup:
 
-| Area | Implementation |
-|---|---|
-| Editor core | Vendored `@eigenpal/docx-js-editor` + custom ProseMirror plugins (autofill, smart typing, list normalization) |
-| AI agent | `GeneralPurposeAgentPanel.tsx` + Supabase `agent-chat` Edge Function + `@eigenpal/docx-editor-agents` tool bridge |
-| Autofill | `docxAutofillPlugin.ts` + Groq completion API + per-doc style samples (`AutofillContextPanel.tsx`) |
-| Backend | 40+ Supabase SQL migrations, RLS policies, realtime document sync, revision storage |
-| Auth & billing | Supabase Auth, Stripe checkout/webhook, tiered monthly AI quotas |
-| Transparency | `DocumentReportPage.tsx`, Chrome extension, `document_flagged_events` telemetry |
-| Export | Paginated DOM → PDF via html2canvas + jsPDF |
+| Area           | Implementation                                                                                                    |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Editor core    | Vendored `@eigenpal/docx-js-editor` + custom ProseMirror plugins (autofill, smart typing, list normalization)     |
+| AI agent       | `GeneralPurposeAgentPanel.tsx` + Supabase `agent-chat` Edge Function + `@eigenpal/docx-editor-agents` tool bridge |
+| Autofill       | `docxAutofillPlugin.ts` + Groq completion API + per-doc style samples (`AutofillContextPanel.tsx`)                |
+| Backend        | 40+ Supabase SQL migrations, RLS policies, realtime document sync, revision storage                               |
+| Auth & billing | Supabase Auth, Stripe checkout/webhook, tiered monthly AI quotas                                                  |
+| Transparency   | `DocumentReportPage.tsx`, Chrome extension, `document_flagged_events` telemetry                                   |
+| Export         | Paginated DOM → PDF via html2canvas + jsPDF                                                                       |
 
 **Iteration over time.** The [public commit history](https://github.com/hoyoonsong/document-editor/commits) shows steady progress from a barebones editor (May 10) through sharing, browser extension, AI agent, version history, autofill, and quota/billing (June 3–4) — roughly three weeks of active development.
 
@@ -162,21 +162,21 @@ This README, the in-app landing page (`HomePage.tsx`), per-feature docs in `my-p
 
 AI assistance was used **throughout building this project**, primarily via **Cursor IDE** (agent mode with Claude/GPT-class models). Typical uses:
 
-| Where | How AI was used |
-|---|---|
+| Where                        | How AI was used                                                                                                                                                                         |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Cursor IDE (entire repo)** | Scaffolding React components, Supabase migrations, Edge Functions, debugging TypeScript errors, writing Vitest tests, refactoring ProseMirror plugins, Vercel/Supabase deployment fixes |
-| **Architecture decisions** | Exploring trade-offs (e.g., Groq for low-latency autofill vs. OpenAI for tool-calling agent; Chrome extension vs. clipboard-only paste detection) |
-| **Documentation** | Drafting and structuring this README |
+| **Architecture decisions**   | Exploring trade-offs (e.g., Groq for low-latency autofill vs. OpenAI for tool-calling agent; Chrome extension vs. clipboard-only paste detection)                                       |
+| **Documentation**            | Drafting and structuring this README                                                                                                                                                    |
 
 All AI-generated code was **reviewed, edited, and integrated by the author**. The commit history reflects human-directed iteration, not a single-shot generation.
 
 #### AI models used in the product (runtime)
 
-| Feature | Provider / model | Where in code |
-|---|---|---|
-| Document agent (chat, tools) | OpenAI `gpt-4o-mini` (configurable via `OPENAI_MODEL`) | `supabase/functions/agent-chat/`, `server/agentChat.ts` |
-| Inline autofill | Groq `llama-3.3-70b-versatile` (configurable via `GROQ_AUTOFILL_MODEL`) | `supabase/functions/autofill/`, `server/autofill.ts`, `docxAutofillPlugin.ts` |
-| Document title suggestion | Groq `llama-3.3-70b-versatile` | `supabase/functions/suggest-title/`, `server/suggestTitle.ts` |
+| Feature                      | Provider / model                                                        | Where in code                                                                 |
+| ---------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Document agent (chat, tools) | OpenAI `gpt-4o-mini` (configurable via `OPENAI_MODEL`)                  | `supabase/functions/agent-chat/`, `server/agentChat.ts`                       |
+| Inline autofill              | Groq `llama-3.3-70b-versatile` (configurable via `GROQ_AUTOFILL_MODEL`) | `supabase/functions/autofill/`, `server/autofill.ts`, `docxAutofillPlugin.ts` |
+| Document title suggestion    | Groq `llama-3.3-70b-versatile`                                          | `supabase/functions/suggest-title/`, `server/suggestTitle.ts`                 |
 
 API keys are **server-side only** (Vite dev plugins + Supabase Edge Function secrets). They are never exposed to the browser bundle.
 
@@ -184,24 +184,24 @@ API keys are **server-side only** (Vite dev plugins + Supabase Edge Function sec
 
 ##### Forked / vendored base (substantial upstream dependency)
 
-| Project | License | What we used | Our changes |
-|---|---|---|---|
+| Project                                                                   | License                         | What we used                                                                                     | Our changes                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [**eigenpal/docx-js-editor**](https://github.com/eigenpal/docx-js-editor) | MIT (Copyright © 2024 EigenPal) | Vendored in `docx-editor-main/` as `@eigenpal/docx-js-editor` and `@eigenpal/docx-editor-agents` | Integrated as local packages; Jocument app code in `my-project/` adds cloud sync, AI features, auth, billing, reporting, and custom ProseMirror plugins on top — the editor rendering/OOXML pipeline remains EigenPal's work |
 
 ##### Application dependencies (`my-project/package.json`)
 
-| Category | Libraries |
-|---|---|
-| **Framework** | [React](https://react.dev) 19, [React Router](https://reactrouter.com) 7, [Vite](https://vitejs.dev) 8, [TypeScript](https://www.typescriptlang.org) 6 |
-| **Backend / cloud** | [Supabase JS client](https://supabase.com/docs/reference/javascript) — auth, Postgres, realtime, storage |
-| **AI SDK** | [Vercel AI SDK](https://sdk.vercel.ai/docs) (`ai`, `@ai-sdk/react`, `@ai-sdk/openai`, `@ai-sdk/groq`) |
+| Category              | Libraries                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Framework**         | [React](https://react.dev) 19, [React Router](https://reactrouter.com) 7, [Vite](https://vitejs.dev) 8, [TypeScript](https://www.typescriptlang.org) 6                                                                                                                                                                                                                                                                                 |
+| **Backend / cloud**   | [Supabase JS client](https://supabase.com/docs/reference/javascript) — auth, Postgres, realtime, storage                                                                                                                                                                                                                                                                                                                               |
+| **AI SDK**            | [Vercel AI SDK](https://sdk.vercel.ai/docs) (`ai`, `@ai-sdk/react`, `@ai-sdk/openai`, `@ai-sdk/groq`)                                                                                                                                                                                                                                                                                                                                  |
 | **Editor / document** | [@eigenpal/docx-js-editor](packages/react), [@eigenpal/docx-editor-agents](packages/agent-use), [TipTap](https://tiptap.dev) 3, [ProseMirror](https://prosemirror.net) (model, state, view, tables, history, commands, transform, dropcursor), [docxtemplater](https://docxtemplater.com), [JSZip](https://stuartk.com/jszip/) / [Pizzip](https://github.com/open-xml-templating/pizzip), [xml-js](https://github.com/nashwaan/xml-js) |
-| **UI** | [Radix UI Select](https://www.radix-ui.com), [clsx](https://github.com/lukeed/clsx), [Sonner](https://sonner.emilkowal.ski) (toasts) |
-| **Export** | [html2canvas](https://html2canvas.hertzen.com), [jsPDF](https://github.com/parallax/jsPDF) |
-| **Storage** | [idb-keyval](https://github.com/jakearchibald/idb-keyval) (IndexedDB) |
-| **Analytics** | [Vercel Analytics](https://vercel.com/docs/analytics) |
-| **Payments** | [Stripe](https://stripe.com) (checkout + webhook Edge Functions) |
-| **Dev tooling** | [ESLint](https://eslint.org) 10, [Vitest](https://vitest.dev) 3 |
+| **UI**                | [Radix UI Select](https://www.radix-ui.com), [clsx](https://github.com/lukeed/clsx), [Sonner](https://sonner.emilkowal.ski) (toasts)                                                                                                                                                                                                                                                                                                   |
+| **Export**            | [html2canvas](https://html2canvas.hertzen.com), [jsPDF](https://github.com/parallax/jsPDF)                                                                                                                                                                                                                                                                                                                                             |
+| **Storage**           | [idb-keyval](https://github.com/jakearchibald/idb-keyval) (IndexedDB)                                                                                                                                                                                                                                                                                                                                                                  |
+| **Analytics**         | [Vercel Analytics](https://vercel.com/docs/analytics)                                                                                                                                                                                                                                                                                                                                                                                  |
+| **Payments**          | [Stripe](https://stripe.com) (checkout + webhook Edge Functions)                                                                                                                                                                                                                                                                                                                                                                       |
+| **Dev tooling**       | [ESLint](https://eslint.org) 10, [Vitest](https://vitest.dev) 3                                                                                                                                                                                                                                                                                                                                                                        |
 
 ##### Standards & specifications
 
@@ -235,6 +235,7 @@ This is an individual project. No team members contributed code; AI tools (above
 2. **The AI report is a process log, not proof of authorship.** It shows paste events, agent sessions, and Tab-accepted autofill when instrumentation fired — not everything a student did. Someone can type manually, paste plain text with no URL, use ChatGPT in another window without copying through the extension, or accept AI help outside Jocument. The report is meant to support classroom conversation, not serve as forensic evidence.
 
 3. **Transparency can slide into a panopticon.** Logging paste sources, agent threads, and accepted autofill creates a visible audit trail — useful for trust in a classroom, but also the feeling of being watched while you write. Bentham’s panopticon works because the observed person never knows when they’re seen; here, students know the report exists even when a teacher isn’t looking. That can nudge people toward “compliance writing” (avoiding paste, avoiding the agent, performing originality) instead of honest drafting and revision. Jocument is built for disclosure and conversation between student and instructor, not continuous monitoring — but any system that records writing process has to take that chilling effect seriously, and the author doesn’t pretend this tension is fully solved.
+
 ---
 
 ## License

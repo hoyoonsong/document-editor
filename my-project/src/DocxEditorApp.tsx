@@ -181,6 +181,8 @@ type CloudWorkspace = {
   tabs: DocTab[];
   activeId: string;
   tabBodies: Record<string, Json | null>;
+  /** Set only by form-copilot sync — which tab body was just rewritten. */
+  lastFormSyncTabId?: string;
 };
 
 type AppModalState = {
@@ -214,7 +216,12 @@ function parseCloudWorkspace(json: Json | null): CloudWorkspace | null {
     typeof o.activeId === "string" && tabs.some((t) => t.id === o.activeId)
       ? o.activeId
       : tabs[0].id;
-  return { v: 1, tabs, activeId, tabBodies: rawBodies };
+  const lastFormSyncTabId =
+    typeof o.lastFormSyncTabId === "string" &&
+    tabs.some((t) => t.id === o.lastFormSyncTabId)
+      ? o.lastFormSyncTabId
+      : undefined;
+  return { v: 1, tabs, activeId, tabBodies: rawBodies, lastFormSyncTabId };
 }
 
 function bodyJsonWithComments(
@@ -235,8 +242,9 @@ function buildCloudWorkspacePayload(
   tabs: DocTab[],
   activeId: string,
   tabBodies: Record<string, Json | null>,
+  opts?: { lastFormSyncTabId?: string | null },
 ): CloudWorkspace {
-  return {
+  const payload: CloudWorkspace = {
     v: 1,
     tabs,
     activeId,
@@ -245,6 +253,21 @@ function buildCloudWorkspacePayload(
     // can only represent one active body at a time.
     tabBodies: tabs.length > 1 ? tabBodies : {},
   };
+  // Editor saves must not claim a form sync (that would Live-clobber tabs).
+  if (
+    typeof opts?.lastFormSyncTabId === "string" &&
+    tabs.some((t) => t.id === opts.lastFormSyncTabId)
+  ) {
+    payload.lastFormSyncTabId = opts.lastFormSyncTabId;
+  }
+  return payload;
+}
+
+function isMultiTabWorkspace(
+  workspace: CloudWorkspace | null,
+  localTabCount: number,
+): boolean {
+  return (workspace?.tabs?.length ?? localTabCount) > 1;
 }
 
 export type DocxEditorAppProps = {
@@ -844,13 +867,55 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     }
     if (textRev != null) serverBodyRevRef.current = textRev;
     bodyDirtyRef.current = false;
+    // Merge like persistCloudWorkspace — never write stale sibling tab
+    // bodies (that re-contaminated Yard Signs with Volunteer bio).
+    let remoteBodies: Record<string, Json | null> = {};
+    let remoteTabs: DocTab[] | null = null;
+    try {
+      const { data } = await supabase
+        .from("documents")
+        .select("workspace_json")
+        .eq("id", cloudDocumentId)
+        .eq("owner_id", user.id)
+        .maybeSingle();
+      const remote = parseCloudWorkspace(
+        (data?.workspace_json ?? null) as Json | null,
+      );
+      if (remote?.tabBodies) remoteBodies = remote.tabBodies;
+      if (remote?.tabs?.length) remoteTabs = remote.tabs;
+    } catch {
+      /* local only */
+    }
+    const tabs = remoteTabs?.length ? remoteTabs : tabsRef.current;
+    if (remoteTabs?.length) {
+      tabsRef.current = remoteTabs;
+      setTabs(remoteTabs);
+    }
+    const activeId = activeIdRef.current;
+    const merged: Record<string, Json | null> = { ...remoteBodies };
+    for (const t of tabs) {
+      const local = tabBodyJsonsRef.current[t.id];
+      const remote = remoteBodies[t.id];
+      if (t.id === activeId) {
+        if (bodyJsonHasEditorContent(local ?? null)) merged[t.id] = local ?? null;
+        else if (bodyJsonHasEditorContent(remote ?? null))
+          merged[t.id] = remote ?? null;
+        else merged[t.id] = local ?? remote ?? null;
+        continue;
+      }
+      if (bodyJsonHasEditorContent(remote ?? null)) merged[t.id] = remote ?? null;
+      else if (bodyJsonHasEditorContent(local ?? null)) merged[t.id] = local ?? null;
+      else merged[t.id] = remote ?? local ?? null;
+    }
+    tabBodyJsonsRef.current = merged;
+    setTabBodyJsons(merged);
     await supabase
       .from("documents")
       .update({
         workspace_json: buildCloudWorkspacePayload(
-          tabsRef.current,
-          activeIdRef.current,
-          tabBodyJsonsRef.current,
+          tabs,
+          activeId,
+          merged,
         ) as unknown as Json,
       })
       .eq("id", cloudDocumentId)
@@ -967,11 +1032,58 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     if (!cloudDocumentId || !user?.id) return;
     const activeId = activeIdRef.current;
 
-    const workspace = buildCloudWorkspacePayload(
-      tabsRef.current,
-      activeId,
-      tabBodyJsonsRef.current,
-    );
+    // Merge with server. Form-copilot sync writes per-tab bodies remotely —
+    // stale in-memory tab content must NOT win (that re-contaminated
+    // Application with Profile after every Live save).
+    let remoteBodies: Record<string, Json | null> = {};
+    let remoteTabs: DocTab[] | null = null;
+    try {
+      const { data } = await supabase
+        .from("documents")
+        .select("workspace_json")
+        .eq("id", cloudDocumentId)
+        .eq("owner_id", user.id)
+        .maybeSingle();
+      const remote = parseCloudWorkspace(
+        (data?.workspace_json ?? null) as Json | null,
+      );
+      if (remote?.tabBodies) remoteBodies = remote.tabBodies;
+      if (remote?.tabs?.length) remoteTabs = remote.tabs;
+    } catch {
+      /* fall through with local only */
+    }
+
+    const tabs = remoteTabs?.length ? remoteTabs : tabsRef.current;
+    if (remoteTabs?.length) {
+      tabsRef.current = remoteTabs;
+      setTabs(remoteTabs);
+    }
+
+    /** @type {Record<string, Json | null>} */
+    const merged: Record<string, Json | null> = { ...remoteBodies };
+    for (const t of tabs) {
+      const local = tabBodyJsonsRef.current[t.id];
+      const remote = remoteBodies[t.id];
+      if (t.id === activeId) {
+        // Active tab: local only while the user is mid-edit.
+        if (bodyDirtyRef.current && bodyJsonHasEditorContent(local ?? null)) {
+          merged[t.id] = local ?? null;
+        } else if (bodyJsonHasEditorContent(remote ?? null)) {
+          merged[t.id] = remote ?? null;
+        } else {
+          merged[t.id] = local ?? remote ?? null;
+        }
+        continue;
+      }
+      // Inactive tabs: remote (extension sync) wins over stale local.
+      if (bodyJsonHasEditorContent(remote ?? null)) merged[t.id] = remote ?? null;
+      else if (bodyJsonHasEditorContent(local ?? null)) merged[t.id] = local ?? null;
+      else merged[t.id] = remote ?? local ?? null;
+    }
+
+    const workspace = buildCloudWorkspacePayload(tabs, activeId, merged);
+    tabBodyJsonsRef.current = merged;
+    setTabBodyJsons(merged);
     const { error } = await supabase
       .from("documents")
       .update({ workspace_json: workspace as unknown as Json })
@@ -1030,6 +1142,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             t: "body_sync",
             tr: r,
             body,
+            tabId: activeIdRef.current,
             src: editorSessionId,
           });
         } catch {
@@ -1090,8 +1203,28 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   );
 
   const applyRemoteBodyIfSteady = useCallback(
-    async (hintRev: number | null, embeddedJson: Json | null | undefined) => {
+    async (
+      hintRev: number | null,
+      embeddedJson: Json | null | undefined,
+      opts?: { tabId?: string | null },
+    ) => {
       if (!cloudDocumentId || !user?.id) return;
+
+      // Multi-tab form docs: bare doc_body is whichever page last synced —
+      // never dump it into the open section (Yard Signs ← Volunteer bio).
+      if (isMultiTabWorkspace(null, tabsRef.current.length)) {
+        if (hintRev != null && hintRev > serverBodyRevRef.current) {
+          serverBodyRevRef.current = hintRev;
+        }
+        return;
+      }
+      if (
+        typeof opts?.tabId === "string" &&
+        opts.tabId &&
+        opts.tabId !== activeIdRef.current
+      ) {
+        return;
+      }
 
       let tr = hintRev;
       let json = embeddedJson;
@@ -1128,10 +1261,66 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       storage_revision?: unknown;
       text_sync_revision?: unknown;
       doc_body_json?: unknown;
+      workspace_json?: unknown;
     }) => {
       const sr = asRevision(row.storage_revision);
       const tr = asRevision(row.text_sync_revision);
       if (tr == null || tr <= serverBodyRevRef.current) return false;
+
+      const workspace = parseCloudWorkspace(
+        (row.workspace_json ?? null) as Json | null,
+      );
+      const tid = activeIdRef.current;
+      const multiTab = isMultiTabWorkspace(workspace, tabsRef.current.length);
+
+      // Multi-tab: only apply per-tab bodies from workspace_json. Never dump
+      // doc_body_json into the open tab (that copied Profile → Application).
+      if (multiTab) {
+        if (!workspace) {
+          return false;
+        }
+        const formSyncedThisTab = workspace.lastFormSyncTabId === tid;
+        const nextBodies = { ...tabBodyJsonsRef.current };
+        for (const t of workspace.tabs) {
+          const remoteBody = workspace.tabBodies[t.id];
+          if (remoteBody == null) continue;
+          // Keep local mid-edit on the open tab unless form-copilot just
+          // rewrote this exact tab.
+          if (t.id === tid && bodyDirtyRef.current && !formSyncedThisTab) {
+            continue;
+          }
+          if (t.id === tid && !formSyncedThisTab) {
+            // Revision bumps from doc_body / checkpoints must not reload the
+            // open section from a stale sibling workspace snapshot.
+            continue;
+          }
+          nextBodies[t.id] = remoteBody;
+        }
+        tabBodyJsonsRef.current = nextBodies;
+        setTabBodyJsons(nextBodies);
+        tabsRef.current = workspace.tabs;
+        setTabs(workspace.tabs);
+
+        const activeRemote = workspace.tabBodies[tid] ?? null;
+        // Only Live-replace the open editor when form-copilot synced THIS tab.
+        // (!bodyDirty + any revision bump) was replacing Yard Signs with the
+        // last essay parked in another tab's body / stale workspace.
+        if (formSyncedThisTab && activeRemote) {
+          const localBody = localEditorBodyJson(editorRef.current);
+          if (!shouldRejectRemoteBody(activeRemote, localBody, false)) {
+            const doc = documentFromSyncedBodyJson(activeRemote);
+            if (doc) {
+              loadSyncedBodyDocument(doc, tr, sr);
+              return true;
+            }
+          }
+        }
+        serverBodyRevRef.current = tr;
+        if (sr != null && sr > storageRevisionRef.current) {
+          storageRevisionRef.current = sr;
+        }
+        return true;
+      }
 
       const remote = (row.doc_body_json ?? null) as Json;
       const localBody = localEditorBodyJson(editorRef.current);
@@ -1212,7 +1401,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     if (!cloudDocumentId || !user?.id) return;
     const { data, error } = await supabase
       .from("documents")
-      .select("storage_revision, text_sync_revision, doc_body_json")
+      .select(
+        "storage_revision, text_sync_revision, doc_body_json, workspace_json",
+      )
       .eq("id", cloudDocumentId)
       .eq("owner_id", user.id)
       .maybeSingle();
@@ -1222,6 +1413,24 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const sr = asRevision(data.storage_revision);
     const tr = asRevision(data.text_sync_revision);
     const bodyJson = (data.doc_body_json ?? null) as Json | null;
+    const workspace = parseCloudWorkspace(
+      (data.workspace_json ?? null) as Json | null,
+    );
+    const multiTab =
+      (workspace?.tabs?.length ?? tabsRef.current.length) > 1;
+
+    // Multi-tab form docs: never apply bare doc_body_json (last synced page)
+    // onto whatever section is open.
+    if (multiTab) {
+      if (tr != null && tr > serverBodyRevRef.current) {
+        serverBodyRevRef.current = tr;
+      }
+      if (sr != null && sr > storageRevisionRef.current) {
+        storageRevisionRef.current = sr;
+      }
+      return;
+    }
+
     if (sr != null && sr > storageRevisionRef.current) {
       if (bodyDirtyRef.current) return;
       const localBody = localEditorBodyJson(editorRef.current);
@@ -1291,10 +1500,15 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         src?: string;
         tr?: unknown;
         body?: Json;
+        tabId?: string;
       } | null;
       if (!data || data.src === editorSessionId) return;
       if (data.t === "body_sync") {
-        void applyRemoteBodyIfSteady(asRevision(data.tr), data.body ?? null);
+        // Multi-tab: ignore bare body broadcasts (wrong section would replace).
+        if (tabsRef.current.length > 1) return;
+        void applyRemoteBodyIfSteady(asRevision(data.tr), data.body ?? null, {
+          tabId: data.tabId ?? null,
+        });
         return;
       }
       if (data.t !== "checkpoint") return;
@@ -1413,20 +1627,33 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         const workspace = parseCloudWorkspace(
           (row as { workspace_json?: Json | null }).workspace_json ?? null,
         );
+        // Honor ?tab= from form-copilot "Open doc" after cloud hydrate
+        // (the mount-only effect runs before tabs exist).
+        const wantTab = new URLSearchParams(window.location.search).get("tab");
         if (workspace) {
+          const resolvedActive =
+            wantTab && workspace.tabs.some((t) => t.id === wantTab)
+              ? wantTab
+              : workspace.activeId;
           tabsRef.current = workspace.tabs;
-          activeIdRef.current = workspace.activeId;
+          activeIdRef.current = resolvedActive;
           tabBodyJsonsRef.current = workspace.tabBodies;
           setTabs(workspace.tabs);
-          setActiveId(workspace.activeId);
+          setActiveId(resolvedActive);
           setTabBodyJsons(workspace.tabBodies);
         }
 
-        const tid = workspace?.activeId ?? activeIdRef.current;
-        const bodyJson = pickSubstantiveBodyJson(
-          workspace?.tabBodies?.[tid],
-          (row as { doc_body_json: Json | null }).doc_body_json,
-        );
+        const tid = activeIdRef.current;
+        const tabCount = workspace?.tabs?.length ?? 0;
+        // Multi-tab: never fall back to doc_body_json — that is only the
+        // last-synced tab and would replace every other form section.
+        const bodyJson =
+          tabCount > 1
+            ? ((workspace?.tabBodies?.[tid] ?? null) as Json | null)
+            : pickSubstantiveBodyJson(
+                workspace?.tabBodies?.[tid],
+                (row as { doc_body_json: Json | null }).doc_body_json,
+              );
         const jsonDoc = documentFromSyncedBodyJson(bodyJson);
 
         /** Prefer DB JSON (matches AI report); else Storage `.docx`; else IDB draft. */

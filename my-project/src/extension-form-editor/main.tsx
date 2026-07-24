@@ -3,10 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
-import {
-  plainTextToHtml,
-  plainTextToSyncedBodyJson,
-} from '../lib/formDocBody'
+import { plainTextToHtml } from '../lib/formDocBody'
 import { FormAutofillExtension } from './tiptapAutofillExtension'
 import { FormAgentSidebar, FormAgentErrorBoundary } from './FormAgentSidebar'
 import {
@@ -26,15 +23,25 @@ import {
 } from './formAgentTools'
 import './form-editor.css'
 
+type PageFieldSnapshot = {
+  fieldKey: string
+  label: string
+  plaintext: string
+  fieldIndex: number
+}
+
 type InitPayload = {
   type: 'JOCUMENT_FORM_INIT'
   fieldKey: string
   isEmail: boolean
   label: string
   hostname: string
+  pagePath?: string
   pageUrl: string
   pageTitle: string
+  fieldIndex?: number
   initialText: string
+  pageFields?: PageFieldSnapshot[]
 }
 
 type SessionInfo = {
@@ -79,9 +86,14 @@ function FormEditorApp() {
     isEmail: boolean
     label: string
     hostname: string
+    pagePath: string
+    pageTitle: string
+    fieldIndex: number
+    pageFields: PageFieldSnapshot[]
   } | null>(null)
   const [session, setSession] = useState<SessionInfo>({ signedIn: false })
   const [docId, setDocId] = useState<string | null>(null)
+  const [tabId, setTabId] = useState<string | null>(null)
   const [hint, setHint] = useState<string | null>(null)
   const [agentOpen, setAgentOpen] = useState(false)
   const [pendingCount, setPendingCount] = useState(0)
@@ -90,12 +102,16 @@ function FormEditorApp() {
   const syncTimer = useRef<number | null>(null)
   const draftTimer = useRef<number | null>(null)
   const docIdRef = useRef<string | null>(null)
+  const tabIdRef = useRef<string | null>(null)
   const metaRef = useRef(meta)
   const editorRef = useRef<import('@tiptap/core').Editor | null>(null)
 
   useEffect(() => {
     docIdRef.current = docId
   }, [docId])
+  useEffect(() => {
+    tabIdRef.current = tabId
+  }, [tabId])
   useEffect(() => {
     metaRef.current = meta
   }, [meta])
@@ -129,20 +145,35 @@ function FormEditorApp() {
   }, [])
 
   const ensureDocument = useCallback(
-    async (fieldKey: string, hostname: string, label: string) => {
+    async (
+      fieldKey: string,
+      hostname: string,
+      label: string,
+      pagePath: string,
+      pageTitle: string,
+      fieldIndex: number,
+    ) => {
       const resp = await sendBg<{
         ok?: boolean
         documentId?: string | null
+        tabId?: string | null
         needsAuth?: boolean
       }>({
         type: 'ENSURE_FORM_DOC',
         fieldKey,
         hostname,
         label,
+        pagePath,
+        pageTitle,
+        fieldIndex,
       })
       if (!resp?.ok || !resp.documentId) return null
       setDocId(resp.documentId)
       docIdRef.current = resp.documentId
+      if (resp.tabId) {
+        setTabId(resp.tabId)
+        tabIdRef.current = resp.tabId
+      }
       return resp.documentId
     },
     [],
@@ -158,13 +189,83 @@ function FormEditorApp() {
         plaintext: plain,
         label: m.label,
         hostname: m.hostname,
+        pagePath: m.pagePath,
+        pageTitle: m.pageTitle,
+        fieldIndex: m.fieldIndex,
         documentId: docIdRef.current,
-        title: `Form · ${m.hostname} · ${m.label}`.slice(0, 120),
+        tabId: tabIdRef.current,
+        title: `Form · ${m.hostname}`.slice(0, 120),
       })
     } catch {
       /* ignore */
     }
   }, [])
+
+  const flushCloudSync = useCallback(
+    async (plain: string): Promise<boolean> => {
+      const m = metaRef.current
+      if (!m) return false
+      const signedIn = await refreshSession()
+      if (!signedIn) {
+        setHint('Sign in to save to Jocument')
+        return false
+      }
+      let id = docIdRef.current
+      if (!id) {
+        id = await ensureDocument(
+          m.fieldKey,
+          m.hostname,
+          m.label,
+          m.pagePath,
+          m.pageTitle,
+          m.fieldIndex,
+        )
+        if (!id) {
+          setHint('Could not create document')
+          return false
+        }
+      }
+      try {
+        const resp = await sendBg<{
+          ok?: boolean
+          tabId?: string | null
+          documentId?: string | null
+          error?: string
+        }>({
+          type: 'SYNC_FORM_DOC',
+          documentId: id,
+          fieldKey: m.fieldKey,
+          tabId: tabIdRef.current,
+          hostname: m.hostname,
+          label: m.label,
+          pagePath: m.pagePath,
+          pageTitle: m.pageTitle,
+          fieldIndex: m.fieldIndex,
+          plaintext: plain,
+          pageFields: m.pageFields,
+        })
+        if (!resp?.ok) {
+          setHint(resp?.error?.slice(0, 48) || 'Cloud save failed')
+          window.setTimeout(() => setHint(null), 3500)
+          return false
+        }
+        if (resp.documentId && resp.documentId !== docIdRef.current) {
+          setDocId(resp.documentId)
+          docIdRef.current = resp.documentId
+        }
+        if (resp.tabId && resp.tabId !== tabIdRef.current) {
+          setTabId(resp.tabId)
+          tabIdRef.current = resp.tabId
+        }
+        return true
+      } catch (err) {
+        setHint(err instanceof Error ? err.message.slice(0, 48) : 'Cloud save failed')
+        window.setTimeout(() => setHint(null), 3500)
+        return false
+      }
+    },
+    [ensureDocument, refreshSession],
+  )
 
   const syncPlain = useCallback(
     (plain: string) => {
@@ -175,38 +276,24 @@ function FormEditorApp() {
 
       if (syncTimer.current) window.clearTimeout(syncTimer.current)
       syncTimer.current = window.setTimeout(() => {
-        void (async () => {
-          const m = metaRef.current
-          if (!m) return
-          const signedIn = await refreshSession()
-          if (!signedIn) return
-          let id = docIdRef.current
-          if (!id) {
-            id = await ensureDocument(m.fieldKey, m.hostname, m.label)
-            if (!id) return
-          }
-          try {
-            await sendBg({
-              type: 'SYNC_FORM_DOC',
-              documentId: id,
-              fieldKey: m.fieldKey,
-              body: plainTextToSyncedBodyJson(plain),
-              plaintext: plain,
-            })
-          } catch {
-            /* ignore */
-          }
-        })()
+        void flushCloudSync(plain)
       }, 500)
     },
-    [ensureDocument, refreshSession, saveLocalDraft],
+    [flushCloudSync, saveLocalDraft],
   )
 
   const trackPaste = useCallback(async (pastedText: string) => {
     const m = metaRef.current
     let id = docIdRef.current
     if (!id && m) {
-      id = await ensureDocument(m.fieldKey, m.hostname, m.label)
+      id = await ensureDocument(
+        m.fieldKey,
+        m.hostname,
+        m.label,
+        m.pagePath,
+        m.pageTitle,
+        m.fieldIndex,
+      )
     }
     if (!id) {
       setHint('Sign in to track pastes')
@@ -305,19 +392,42 @@ function FormEditorApp() {
 
   const applyInit = useCallback(
     async (payload: InitPayload) => {
-      setMeta({
+      const pagePath = payload.pagePath || '/'
+      const pageTitle = payload.pageTitle || ''
+      const fieldIndex =
+        typeof payload.fieldIndex === 'number' && payload.fieldIndex >= 0
+          ? payload.fieldIndex
+          : 0
+      const pageFields = Array.isArray(payload.pageFields)
+        ? payload.pageFields.filter(
+            (f) => f && typeof f.fieldKey === 'string' && f.fieldKey,
+          )
+        : []
+      const nextMeta = {
         fieldKey: payload.fieldKey,
         isEmail: payload.isEmail,
         label: payload.label,
         hostname: payload.hostname,
-      })
+        pagePath,
+        pageTitle,
+        fieldIndex,
+        pageFields,
+      }
+      setMeta(nextMeta)
+      metaRef.current = nextMeta
       setHint(null)
       setAgentOpen(false)
+
+      setDocId(null)
+      docIdRef.current = null
+      setTabId(null)
+      tabIdRef.current = null
 
       let seed = payload.initialText || ''
       try {
         const link = await sendBg<{
           documentId?: string | null
+          tabId?: string | null
           plaintext?: string | null
         }>({
           type: 'GET_FORM_DOC_LINK',
@@ -326,6 +436,10 @@ function FormEditorApp() {
         if (link?.documentId) {
           setDocId(link.documentId)
           docIdRef.current = link.documentId
+        }
+        if (link?.tabId) {
+          setTabId(link.tabId)
+          tabIdRef.current = link.tabId
         }
         if (!seed.trim() && typeof link?.plaintext === 'string' && link.plaintext.trim()) {
           seed = link.plaintext
@@ -352,8 +466,13 @@ function FormEditorApp() {
           payload.fieldKey,
           payload.hostname,
           payload.label,
+          pagePath,
+          pageTitle,
+          fieldIndex,
         )
-        if (id && seed.length > 0) syncPlain(seed)
+        // Always sync — including empty fields — so blank ## sections exist
+        // and pageFields can land the rest of the form in this tab.
+        if (id) syncPlain(seed)
         if (id && editor && seed.trim().length >= 10) {
           editor.commands.focus('end')
           editor.view.dispatch(editor.state.tr.setMeta('formCopilotNudge', true))
@@ -458,30 +577,39 @@ function FormEditorApp() {
       acceptAllFormChanges(editor)
     }
     const text = plainNow()
-    void saveLocalDraft(text)
-    postToParent({ type: 'JOCUMENT_FORM_APPLY', text, close: true })
+    if (syncTimer.current) window.clearTimeout(syncTimer.current)
+    if (draftTimer.current) window.clearTimeout(draftTimer.current)
+    void (async () => {
+      await saveLocalDraft(text)
+      // Must await cloud flush — debounced sync often hasn't fired yet on Done.
+      await flushCloudSync(text)
+      postToParent({ type: 'JOCUMENT_FORM_APPLY', text, close: true })
+    })()
   }
 
   const openDocument = async () => {
-    let id = docId
-    if (!id && meta) {
+    if (!meta) return
+    const plain = plainNow()
+    if (syncTimer.current) window.clearTimeout(syncTimer.current)
+    const ok = await flushCloudSync(plain)
+    if (!ok && !docIdRef.current) {
       const signedIn = await refreshSession()
       if (!signedIn) {
         await openAppUrl('/login')
         return
       }
-      id = await ensureDocument(meta.fieldKey, meta.hostname, meta.label)
     }
-    if (!id || !meta) return
-    const plain = plainNow()
-    await sendBg({
-      type: 'SYNC_FORM_DOC',
-      documentId: id,
-      fieldKey: meta.fieldKey,
-      body: plainTextToSyncedBodyJson(plain),
-      plaintext: plain,
-    })
-    await openAppUrl(`/document/${id}`)
+    const id = docIdRef.current
+    if (!id) {
+      setHint('Could not save — try again or sign in')
+      window.setTimeout(() => setHint(null), 3000)
+      return
+    }
+    const openTabId = tabIdRef.current
+    const path = openTabId
+      ? `/document/${id}?tab=${encodeURIComponent(openTabId)}`
+      : `/document/${id}`
+    await openAppUrl(path)
   }
 
   const toggleAgent = (e?: { stopPropagation?: () => void; preventDefault?: () => void }) => {
@@ -495,7 +623,14 @@ function FormEditorApp() {
           const signedIn = await refreshSession()
           if (!signedIn) return
           if (meta && !docIdRef.current) {
-            await ensureDocument(meta.fieldKey, meta.hostname, meta.label)
+            await ensureDocument(
+              meta.fieldKey,
+              meta.hostname,
+              meta.label,
+              meta.pagePath,
+              meta.pageTitle,
+              meta.fieldIndex,
+            )
           }
         })()
       }
@@ -595,6 +730,7 @@ function FormEditorApp() {
         >
           <FormAgentSidebar
             documentId={docId}
+            workspaceTabId={tabId}
             fieldLabel={meta?.label || 'Form field'}
             getFieldText={plainNow}
             editorRef={editorRef}
