@@ -124,13 +124,13 @@ export function attachFormCommentsToBody(
 ): Record<string, unknown> {
   if (!Array.isArray(threads) || threads.length === 0) return body
 
-  const content = Array.isArray(body.content)
+  const content: Record<string, unknown>[] = Array.isArray(body.content)
     ? (body.content as Record<string, unknown>[]).map((p) =>
         p && typeof p === 'object'
-          ? {
+          ? ({
               ...p,
               content: Array.isArray(p.content) ? [...(p.content as unknown[])] : p.content,
-            }
+            } as Record<string, unknown>)
           : p,
       )
     : []

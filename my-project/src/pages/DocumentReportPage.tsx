@@ -5,7 +5,6 @@ import { ReportDocumentBody } from "../components/ReportDocumentBody";
 import { ReportPasteSources } from "../components/ReportPasteSources";
 import { ReportAgentActivity } from "../components/ReportAgentActivity";
 import { ReportAutofillActivity } from "../components/ReportAutofillActivity";
-import { ReportAutofillContext } from "../components/ReportAutofillContext";
 import { ReportInternalSection } from "../components/ReportInternalSection";
 import { loadDocumentAgentMessages } from "../lib/agentInteractions";
 import type { StoredAgentMessage } from "../lib/agentInteractions";

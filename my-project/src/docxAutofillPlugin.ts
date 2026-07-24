@@ -222,7 +222,6 @@ export function createDocxAutofillPlugin(
         const pluginState = autofillKey.getState(state)
         if (!pluginState?.suggestion) return DecorationSet.empty
 
-        const from = pluginState.from
         const decos: Decoration[] = [
           Decoration.widget(
             pluginState.from,
