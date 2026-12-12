@@ -12,6 +12,8 @@ import {
 export type DocTab = {
   id: string;
   label: string;
+  /** Page this section was captured from (a form, application, etc.). */
+  sourceUrl?: string;
 };
 
 type Props = {
@@ -128,9 +130,25 @@ export function DocumentTabsSidebar({
           <span className="docs-tab-sidebar__plus-spacer" aria-hidden />
         )}
       </div>
+      <div className="docs-tab-sidebar__scroll">
       <ul className="docs-tab-sidebar__list" role="tablist">
         {tabs.map((tab) => (
-          <li key={tab.id} role="none" className="docs-tab-sidebar__tab-block">
+          <li
+            key={tab.id}
+            role="none"
+            className="docs-tab-sidebar__tab-block"
+            onClick={(event) => {
+              const target = event.target as HTMLElement;
+              if (
+                target.closest(
+                  ".docs-tab-sidebar__tab, .docs-tab-sidebar__more, .docs-tab-sidebar__menu, .docs-tab-sidebar__outline-wrap",
+                )
+              ) {
+                return;
+              }
+              onSelect(tab.id);
+            }}
+          >
             <div
               role="tab"
               aria-selected={tab.id === activeId}
@@ -206,7 +224,6 @@ export function DocumentTabsSidebar({
                 </div>
               ) : null}
             </div>
-
             {tab.id === activeId && outlineItems != null ? (
               <div className="docs-tab-sidebar__outline-wrap">
                 <button
@@ -214,13 +231,13 @@ export function DocumentTabsSidebar({
                   className="docs-tab-sidebar__outline-toggle"
                   aria-expanded={outlineOpen}
                   onClick={() =>
-                    setOutlineState({ key: outlineResetKey, open: !outlineOpen })
+                    setOutlineState({
+                      key: outlineResetKey,
+                      open: !outlineOpen,
+                    })
                   }
                 >
-                  <span
-                    className="docs-tab-sidebar__outline-chevron"
-                    aria-hidden
-                  >
+                  <span className="docs-tab-sidebar__outline-chevron" aria-hidden>
                     {outlineOpen ? <IcChevronDown /> : <IcChevronRight />}
                   </span>
                   <span className="docs-tab-sidebar__outline-toggle-label">
@@ -248,7 +265,7 @@ export function DocumentTabsSidebar({
                                 : ""
                             }`}
                             style={{
-                              paddingLeft: `${10 + (item.level - 1) * 14}px`,
+                              paddingLeft: `${18 + (item.level - 1) * 14}px`,
                             }}
                             title={item.text}
                             onClick={() => onOutlineSelect(item.paraId)}
@@ -271,6 +288,7 @@ export function DocumentTabsSidebar({
           </li>
         ))}
       </ul>
+      </div>
     </aside>
   );
 }

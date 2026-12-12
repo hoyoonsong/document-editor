@@ -94,7 +94,7 @@ export default defineConfig(async ({ command }) => {
         /** Deep path varies per tsup build; `k` = command registry with getCommands(). */
         'docx-editor-commands': path.resolve(
           __dirname,
-          'node_modules/@eigenpal/docx-js-editor/dist/chunk-P2IWMTXM.mjs',
+          'node_modules/@eigenpal/docx-js-editor/dist/chunk-D72HUOBU.mjs',
         ),
       },
     },

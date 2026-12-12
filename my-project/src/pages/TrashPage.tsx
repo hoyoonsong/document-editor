@@ -1,6 +1,8 @@
 /* eslint-disable react-hooks/set-state-in-effect -- load trash when auth resolves */
 import { Link } from "react-router-dom";
 import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import { DocumentCardPreview } from "../components/DocumentCardPreview";
+import { useDocumentCardPreviews } from "../hooks/useDocumentCardPreviews";
 import { restoreDocument, trashPurgeLabel } from "../lib/documents";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../auth/AuthProvider";
@@ -17,6 +19,7 @@ export function TrashPage() {
   const [trashDocs, setTrashDocs] = useState<TrashRow[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const { previews, loadingIds } = useDocumentCardPreviews(trashDocs);
 
   const loadTrash = useCallback(async () => {
     if (!user?.id) {
@@ -87,7 +90,7 @@ export function TrashPage() {
             height={36}
             className="lander-brand__logo"
           />
-          <span className="lander-brand__text">Jocument</span>
+          <span className="lander-brand__text">Padder</span>
         </Link>
         <div className="lander-topbar__actions">
           {loading ? (
@@ -176,7 +179,12 @@ export function TrashPage() {
             {trashDocs.map((d) => (
               <li key={d.id} className="lander-doc-grid__item">
                 <Link className="lander-doc-card" to={`/document/${d.id}`}>
-                  <div className="lander-doc-card__thumb lander-doc-card__thumb--trash">
+                  <div className="lander-doc-card__thumb-wrap">
+                    <DocumentCardPreview
+                      preview={previews[d.id]}
+                      loading={loadingIds.has(d.id)}
+                      trash
+                    />
                     {d.deleted_at ? (
                       <span className="lander-doc-card__trash-banner">
                         Deletes in {trashPurgeLabel(d.deleted_at)}

@@ -39,8 +39,23 @@ export function clickToPositionDom(
       (el as HTMLElement).dataset.pmEnd !== undefined
   ) as HTMLElement | null;
 
-  if (spanEl) {
+  // Empty runs are a single nbsp with no PM range. A click on one belongs to
+  // the line (the blank line itself), not the boundary before the paragraph.
+  if (spanEl && !spanEl.classList.contains('layout-empty-run')) {
     return findPositionInSpan(spanEl, clientX, clientY);
+  }
+
+  // Clicks in the line box — the leading above/below the glyphs, the blank
+  // area after the last character, or an empty line — never hit a text span.
+  // Resolve them against that line so the caret lands in the line break the
+  // way it does in a contenteditable field.
+  const hitLine = elements.find(
+    (el) =>
+      el.classList.contains('layout-line') && !el.classList.contains('layout-list-marker-line')
+  ) as HTMLElement | null;
+  if (hitLine) {
+    const onLine = positionOnLine(hitLine, clientX);
+    if (onLine !== null) return onLine;
   }
 
   // Check for empty paragraphs (including inside table cells)
@@ -48,9 +63,10 @@ export function clickToPositionDom(
     el.classList.contains('layout-empty-run')
   ) as HTMLElement | null;
   if (emptyRun) {
-    const paragraph = emptyRun.closest('.layout-paragraph') as HTMLElement | null;
-    if (paragraph && paragraph.dataset.pmStart) {
-      return Number(paragraph.dataset.pmStart);
+    const line = emptyRun.closest('.layout-line') as HTMLElement | null;
+    if (line) {
+      const onLine = positionOnLine(line, clientX);
+      if (onLine !== null) return onLine;
     }
   }
 
@@ -68,7 +84,7 @@ export function clickToPositionDom(
     if (nearestPos !== null) {
       return nearestPos;
     }
-    return Number(paragraphEl.dataset.pmStart);
+    return cursorInsideParagraph(paragraphEl);
   }
 
   // Check if click is within a table cell. When clicking in empty space below
@@ -117,6 +133,17 @@ function findPositionInSpan(spanEl: HTMLElement, clientX: number, _clientY: numb
   const ownerDoc = spanEl.ownerDocument;
   if (!ownerDoc) return pmStart;
 
+  // A collapsed range at the end of the text often reports a 0×0 box, so the
+  // search below snaps to the character before the line break. The blank area
+  // after the last glyph is the end of the line.
+  const lastGlyph = ownerDoc.createRange();
+  lastGlyph.setStart(text, textLength - 1);
+  lastGlyph.setEnd(text, textLength);
+  const lastGlyphRect = lastGlyph.getBoundingClientRect();
+  if (lastGlyphRect.width > 0 && clientX >= lastGlyphRect.right - 0.5) {
+    return pmEnd;
+  }
+
   // Binary search for the character boundary
   let left = 0;
   let right = textLength;
@@ -163,6 +190,124 @@ function findPositionInSpan(spanEl: HTMLElement, clientX: number, _clientY: numb
   return pmStart + Math.min(left, pmEnd - pmStart);
 }
 
+/** Body lines that hold text. List-marker rows are not a caret target. */
+function contentLines(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>('.layout-line')).filter(
+    (el) => !el.classList.contains('layout-list-marker-line')
+  );
+}
+
+/** Line whose box contains the point, otherwise the line closest in Y. */
+function lineAtPoint(lines: HTMLElement[], clientX: number, clientY: number): HTMLElement | null {
+  let closest: HTMLElement | null = null;
+  let closestDist = Infinity;
+  for (const lineEl of lines) {
+    const rect = lineEl.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (
+      clientY >= rect.top &&
+      clientY <= rect.bottom &&
+      clientX >= rect.left &&
+      clientX <= rect.right
+    ) {
+      return lineEl;
+    }
+    const distance = Math.abs(clientY - (rect.top + rect.bottom) / 2);
+    if (distance < closestDist) {
+      closestDist = distance;
+      closest = lineEl;
+    }
+  }
+  return closest;
+}
+
+function maxPmEnd(el: HTMLElement): number | null {
+  let end: number | null = null;
+  el.querySelectorAll<HTMLElement>('[data-pm-end]').forEach((node) => {
+    const n = Number(node.dataset.pmEnd);
+    if (Number.isFinite(n)) end = end === null ? n : Math.max(end, n);
+  });
+  return end;
+}
+
+/** Cursor position inside a paragraph, not on the boundary before it. */
+function cursorInsideParagraph(paragraph: HTMLElement): number {
+  const start = Number(paragraph.dataset.pmStart);
+  const end = Number(paragraph.dataset.pmEnd);
+  if (Number.isFinite(end) && end > start + 1) return start + 1;
+  return start;
+}
+
+/**
+ * PM position of the caret on a blank line.
+ * A line after a hard break takes the position after that break. A blank
+ * paragraph takes the position inside the paragraph.
+ */
+function emptyLineCaret(lineEl: HTMLElement): number | null {
+  const paragraph = lineEl.closest('.layout-paragraph') as HTMLElement | null;
+  if (!paragraph?.dataset.pmStart) return null;
+  const pStart = Number(paragraph.dataset.pmStart);
+  const pEnd = Number(paragraph.dataset.pmEnd);
+  let prev: Element | null = lineEl.previousElementSibling;
+  while (prev) {
+    if (
+      prev.classList.contains('layout-line') &&
+      !prev.classList.contains('layout-list-marker-line')
+    ) {
+      const end = maxPmEnd(prev as HTMLElement);
+      if (end !== null) {
+        if (Number.isFinite(pEnd) && end >= pEnd) return Math.max(pStart + 1, pEnd - 1);
+        return end;
+      }
+    }
+    prev = prev.previousElementSibling;
+  }
+  return cursorInsideParagraph(paragraph);
+}
+
+function glyphSpans(lineEl: HTMLElement): HTMLElement[] {
+  return Array.from(lineEl.querySelectorAll<HTMLElement>('span[data-pm-start][data-pm-end]')).filter(
+    (el) => !el.classList.contains('layout-empty-run') && !el.classList.contains('layout-run-image')
+  );
+}
+
+/** Map a click on a line box to a PM position, including the blank area past the text. */
+function positionOnLine(lineEl: HTMLElement, clientX: number): number | null {
+  const spans = glyphSpans(lineEl);
+  if (spans.length === 0) return emptyLineCaret(lineEl);
+
+  let closest: HTMLElement | null = null;
+  let closestDist = Infinity;
+  for (const spanEl of spans) {
+    const rect = spanEl.getBoundingClientRect();
+    if (clientX >= rect.left && clientX <= rect.right) {
+      return findPositionInSpan(spanEl, clientX, 0);
+    }
+    const distance = clientX < rect.left ? rect.left - clientX : clientX - rect.right;
+    if (distance < closestDist) {
+      closestDist = distance;
+      closest = spanEl;
+    }
+  }
+  if (!closest) return emptyLineCaret(lineEl);
+  const rect = closest.getBoundingClientRect();
+  if (clientX < rect.left) return Number(closest.dataset.pmStart);
+  return Number(closest.dataset.pmEnd);
+}
+
+function spanTextNode(spanEl: HTMLElement): Text | null {
+  const first = spanEl.firstChild;
+  if (first?.nodeType === Node.TEXT_NODE) return first as Text;
+  if (
+    first?.nodeType === Node.ELEMENT_NODE &&
+    (first as HTMLElement).tagName === 'A' &&
+    first.firstChild?.nodeType === Node.TEXT_NODE
+  ) {
+    return first.firstChild as Text;
+  }
+  return null;
+}
+
 /**
  * Find the nearest text span within a specific element (e.g. a table cell).
  * Used when a click lands in empty space within a cell to keep the cursor
@@ -173,83 +318,24 @@ function findNearestSpanInElement(
   clientX: number,
   clientY: number
 ): number | null {
-  // Check for empty paragraphs within this element
-  const emptyRun = element.querySelector('.layout-empty-run') as HTMLElement | null;
-  if (emptyRun) {
-    const paragraph = emptyRun.closest('.layout-paragraph') as HTMLElement | null;
-    if (paragraph && paragraph.dataset.pmStart) {
-      return Number(paragraph.dataset.pmStart);
-    }
+  const line = lineAtPoint(contentLines(element), clientX, clientY);
+  if (line) {
+    const onLine = positionOnLine(line, clientX);
+    if (onLine !== null) return onLine;
   }
 
-  // Find the closest line within this element
-  const lines = element.querySelectorAll('.layout-line');
-  let closestLine: HTMLElement | null = null;
-  let closestLineDistance = Infinity;
-
-  for (const line of Array.from(lines)) {
-    const lineEl = line as HTMLElement;
-    const rect = lineEl.getBoundingClientRect();
-    const centerY = (rect.top + rect.bottom) / 2;
-    const distance = Math.abs(clientY - centerY);
-
-    if (distance < closestLineDistance) {
-      closestLineDistance = distance;
-      closestLine = lineEl;
-    }
+  // No lines - try paragraph directly
+  const paragraph = element.querySelector(
+    '.layout-paragraph[data-pm-start]'
+  ) as HTMLElement | null;
+  if (paragraph?.dataset.pmStart) {
+    return cursorInsideParagraph(paragraph);
   }
-
-  if (!closestLine) {
-    // No lines - try paragraph directly
-    const paragraph = element.querySelector(
-      '.layout-paragraph[data-pm-start]'
-    ) as HTMLElement | null;
-    if (paragraph?.dataset.pmStart) {
-      return Number(paragraph.dataset.pmStart);
-    }
-    // Last resort: use the cell's own PM position
-    if (element.dataset.pmStart) {
-      return Number(element.dataset.pmStart);
-    }
-    return null;
+  // Last resort: use the cell's own PM position
+  if (element.dataset.pmStart) {
+    return Number(element.dataset.pmStart);
   }
-
-  // Find closest span in that line
-  const lineSpans = closestLine.querySelectorAll('span[data-pm-start][data-pm-end]');
-  if (lineSpans.length === 0) {
-    const paragraph = closestLine.closest('.layout-paragraph') as HTMLElement | null;
-    if (paragraph?.dataset.pmStart) {
-      return Number(paragraph.dataset.pmStart);
-    }
-    return null;
-  }
-
-  let closestSpan: HTMLElement | null = null;
-  let closestSpanDistance = Infinity;
-
-  for (const span of Array.from(lineSpans)) {
-    const spanEl = span as HTMLElement;
-    const rect = spanEl.getBoundingClientRect();
-
-    if (clientX >= rect.left && clientX <= rect.right) {
-      return findPositionInSpan(spanEl, clientX, clientY);
-    }
-
-    const distance = clientX < rect.left ? rect.left - clientX : clientX - rect.right;
-    if (distance < closestSpanDistance) {
-      closestSpanDistance = distance;
-      closestSpan = spanEl;
-    }
-  }
-
-  if (!closestSpan) return null;
-
-  const rect = closestSpan.getBoundingClientRect();
-  if (clientX < rect.left) {
-    return Number(closestSpan.dataset.pmStart);
-  } else {
-    return Number(closestSpan.dataset.pmEnd);
-  }
+  return null;
 }
 
 /**
@@ -263,80 +349,18 @@ function findNearestSpan(
   clientY: number,
   _zoom: number
 ): number | null {
-  // Get all text spans on this page
-  const spans = pageEl.querySelectorAll('span[data-pm-start][data-pm-end]');
-  if (spans.length === 0) {
-    // No text spans - return position based on paragraph
-    const paragraphs = pageEl.querySelectorAll('.layout-paragraph');
-    if (paragraphs.length > 0) {
-      const firstP = paragraphs[0] as HTMLElement;
-      return Number(firstP.dataset.pmStart) || 0;
-    }
-    return null;
+  const line = lineAtPoint(contentLines(pageEl), clientX, clientY);
+  if (line) {
+    const onLine = positionOnLine(line, clientX);
+    if (onLine !== null) return onLine;
   }
 
-  // Find the closest line to the click Y
-  const lines = pageEl.querySelectorAll('.layout-line');
-  let closestLine: HTMLElement | null = null;
-  let closestLineDistance = Infinity;
-
-  for (const line of Array.from(lines)) {
-    const lineEl = line as HTMLElement;
-    const rect = lineEl.getBoundingClientRect();
-    const centerY = (rect.top + rect.bottom) / 2;
-    const distance = Math.abs(clientY - centerY);
-
-    if (distance < closestLineDistance) {
-      closestLineDistance = distance;
-      closestLine = lineEl;
-    }
+  const paragraphs = pageEl.querySelectorAll('.layout-paragraph');
+  if (paragraphs.length > 0) {
+    const firstP = paragraphs[0] as HTMLElement;
+    return cursorInsideParagraph(firstP);
   }
-
-  if (!closestLine) return null;
-
-  // Get spans in this line
-  const lineSpans = closestLine.querySelectorAll('span[data-pm-start][data-pm-end]');
-  if (lineSpans.length === 0) {
-    // Empty line - find PM position from paragraph
-    const paragraph = closestLine.closest('.layout-paragraph') as HTMLElement | null;
-    if (paragraph?.dataset.pmStart) {
-      return Number(paragraph.dataset.pmStart);
-    }
-    return null;
-  }
-
-  // Find closest span in the line
-  let closestSpan: HTMLElement | null = null;
-  let closestSpanDistance = Infinity;
-
-  for (const span of Array.from(lineSpans)) {
-    const spanEl = span as HTMLElement;
-    const rect = spanEl.getBoundingClientRect();
-
-    // Check if click is within span bounds
-    if (clientX >= rect.left && clientX <= rect.right) {
-      return findPositionInSpan(spanEl, clientX, clientY);
-    }
-
-    // Calculate distance to span
-    const distance = clientX < rect.left ? rect.left - clientX : clientX - rect.right;
-
-    if (distance < closestSpanDistance) {
-      closestSpanDistance = distance;
-      closestSpan = spanEl;
-    }
-  }
-
-  if (!closestSpan) return null;
-
-  const rect = closestSpan.getBoundingClientRect();
-
-  // If click is to the left, return start; if right, return end
-  if (clientX < rect.left) {
-    return Number(closestSpan.dataset.pmStart);
-  } else {
-    return Number(closestSpan.dataset.pmEnd);
-  }
+  return null;
 }
 
 /**
@@ -360,54 +384,99 @@ export function getSelectionRectsFromDom(
   container: HTMLElement,
   from: number,
   to: number,
-  overlayRect: DOMRect
+  overlayRect: DOMRect,
+  zoom: number = 1
 ): DomSelectionRect[] {
+  if (from === to) return [];
+  const lo = Math.min(from, to);
+  const hi = Math.max(from, to);
+  const scale = zoom > 0 ? zoom : 1;
   const rects: DomSelectionRect[] = [];
 
-  // Find all spans that intersect with the selection
-  const spans = container.querySelectorAll('span[data-pm-start][data-pm-end]');
+  // Body only. Header/footer runs share PM positions with the body and would
+  // paint a second highlight. See findBodyPmSpans.
+  const lines = container.querySelectorAll<HTMLElement>(
+    '.layout-page-content .layout-line:not(.layout-list-marker-line)'
+  );
 
-  for (const span of Array.from(spans)) {
-    const spanEl = span as HTMLElement;
-    const pmStart = Number(spanEl.dataset.pmStart);
-    const pmEnd = Number(spanEl.dataset.pmEnd);
+  for (const lineEl of Array.from(lines)) {
+    const lineRect = lineEl.getBoundingClientRect();
+    if (lineRect.width <= 0 || lineRect.height <= 0) continue;
 
-    // Check if span overlaps with selection
-    if (pmEnd <= from || pmStart >= to) continue;
-
-    const textNode = spanEl.firstChild;
-    if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
-
-    const text = textNode as Text;
-    const ownerDoc = spanEl.ownerDocument;
-    if (!ownerDoc) continue;
-
-    // Calculate character range within this span
-    const startChar = Math.max(0, from - pmStart);
-    const endChar = Math.min(text.length, to - pmStart);
-
-    if (startChar >= endChar) continue;
-
-    // Create range for the selected text
-    const range = ownerDoc.createRange();
-    range.setStart(text, startChar);
-    range.setEnd(text, endChar);
-
-    // Get all client rects (handles line wraps)
-    const clientRects = range.getClientRects();
-
-    // Find page index
-    const pageEl = spanEl.closest('.layout-page') as HTMLElement | null;
+    const contentEl = lineEl.querySelector('.layout-line-content') as HTMLElement | null;
+    const contentRect = contentEl?.getBoundingClientRect() ?? lineRect;
+    const pageEl = lineEl.closest('.layout-page') as HTMLElement | null;
     const pageIndex = pageEl ? Number(pageEl.dataset.pageNumber || 1) - 1 : 0;
 
-    for (const clientRect of Array.from(clientRects)) {
+    const push = (left: number, top: number, width: number, height: number) => {
+      if (width < 0.5 || height < 0.5) return;
       rects.push({
-        x: clientRect.left - overlayRect.left,
-        y: clientRect.top - overlayRect.top,
-        width: clientRect.width,
-        height: clientRect.height,
+        x: (left - overlayRect.left) / scale,
+        y: (top - overlayRect.top) / scale,
+        width: width / scale,
+        height: height / scale,
         pageIndex,
       });
+    };
+
+    const spans = glyphSpans(lineEl);
+    if (spans.length === 0) {
+      // Nothing on this line. A single space is enough to show the break is
+      // selected — the rest of the line stays empty, same as Google Docs.
+      const caret = emptyLineCaret(lineEl);
+      if (caret === null || caret < lo || caret > hi) continue;
+      const empty = lineEl.querySelector('.layout-empty-run') as HTMLElement | null;
+      const emptyRect = empty?.getBoundingClientRect();
+      const space =
+        emptyRect && emptyRect.width >= 1 && emptyRect.width <= lineRect.height
+          ? emptyRect.width
+          : Math.max(4, lineRect.height * 0.28);
+      const left = emptyRect && emptyRect.width >= 1 ? emptyRect.left : contentRect.left;
+      push(left, lineRect.top, Math.min(space, contentRect.width), lineRect.height);
+      continue;
+    }
+
+    let glyphEnd = -Infinity;
+    let textRight = -Infinity;
+    for (const spanEl of spans) {
+      const pmEnd = Number(spanEl.dataset.pmEnd);
+      if (Number.isFinite(pmEnd)) glyphEnd = Math.max(glyphEnd, pmEnd);
+      const spanRight = spanEl.getBoundingClientRect().right;
+      if (spanRight > textRight) textRight = spanRight;
+
+      const pmStart = Number(spanEl.dataset.pmStart);
+      if (pmEnd <= lo || pmStart >= hi) continue;
+
+      if (spanEl.classList.contains('layout-run-tab')) {
+        const spanRect = spanEl.getBoundingClientRect();
+        push(spanRect.left, lineRect.top, spanRect.width, lineRect.height);
+        continue;
+      }
+
+      const textNode = spanTextNode(spanEl);
+      if (!textNode) continue;
+      const ownerDoc = spanEl.ownerDocument;
+      if (!ownerDoc) continue;
+
+      const startChar = Math.max(0, lo - pmStart);
+      const endChar = Math.min(textNode.length, hi - pmStart);
+      if (startChar >= endChar) continue;
+
+      const range = ownerDoc.createRange();
+      range.setStart(textNode, startChar);
+      range.setEnd(textNode, endChar);
+      for (const clientRect of Array.from(range.getClientRects())) {
+        // Full line box vertically, so the leading between lines is part of
+        // the selection, but only as wide as the glyphs on this line.
+        push(clientRect.left, lineRect.top, clientRect.width, lineRect.height);
+      }
+    }
+
+    // The selection continues past this line. Paint the break itself as one
+    // space after the text, not a bar out to the margin.
+    if (lo <= glyphEnd && hi > glyphEnd && textRight < contentRect.right) {
+      const space = Math.max(4, Math.min(lineRect.height * 0.28, contentRect.right - textRight));
+      push(textRight, lineRect.top, space, lineRect.height);
     }
   }
 

@@ -42,7 +42,7 @@ async function renderAuth() {
     preferred.preferredAppOrigin || appOrigin || 'http://localhost:5176'
 
   if (signedIn) {
-    authStatusEl.innerHTML = `<span class="ok">Signed in</span> as ${email || 'Jocument user'}`
+    authStatusEl.innerHTML = `<span class="ok">Signed in</span> as ${email || 'Padder user'}`
     signInBtn.hidden = true
     signOutBtn.hidden = false
     const autofill =
@@ -59,7 +59,7 @@ async function renderAuth() {
     permsBox.hidden = false
   } else {
     authStatusEl.textContent =
-      'Not signed in — open Jocument, sign in, then come back here.'
+      'Not signed in — open Padder, sign in, then come back here.'
     signInBtn.hidden = false
     signOutBtn.hidden = true
     permsBox.hidden = true

@@ -3,6 +3,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { CreateDocumentNameModal } from "../components/CreateDocumentNameModal";
+import { DocumentCardPreview } from "../components/DocumentCardPreview";
+import { useDocumentCardPreviews } from "../hooks/useDocumentCardPreviews";
 import {
   createDocumentWithTitle,
   softDeleteDocument,
@@ -263,6 +265,11 @@ export function LanderPage() {
     if (!query) return docs;
     return docs.filter((doc) => doc.title.toLowerCase().includes(query));
   }, [docs, searchQuery]);
+  const previewDocs = useMemo(
+    () => [...docs, ...sharedDocs],
+    [docs, sharedDocs],
+  );
+  const { previews, loadingIds } = useDocumentCardPreviews(previewDocs);
 
   return (
     <div className="lander">
@@ -315,7 +322,7 @@ export function LanderPage() {
             height={36}
             className="lander-brand__logo"
           />
-          <span className="lander-brand__text">Jocument</span>
+          <span className="lander-brand__text">Padder</span>
         </Link>
         <div className="lander-topbar__actions">
           {loading ? (
@@ -449,7 +456,10 @@ export function LanderPage() {
             {filteredDocs.map((d) => (
               <li key={d.id} className="lander-doc-grid__item">
                 <Link className="lander-doc-card" to={`/document/${d.id}`}>
-                  <div className="lander-doc-card__thumb" aria-hidden />
+                  <DocumentCardPreview
+                    preview={previews[d.id]}
+                    loading={loadingIds.has(d.id)}
+                  />
                   <div className="lander-doc-card__meta">
                     <span className="lander-doc-card__title">{d.title}</span>
                     <span className="lander-doc-card__time">
@@ -481,7 +491,10 @@ export function LanderPage() {
             {sharedDocs.map((d) => (
               <li key={d.id}>
                 <Link className="lander-doc-card" to={`/document/${d.id}`}>
-                  <div className="lander-doc-card__thumb" aria-hidden />
+                  <DocumentCardPreview
+                    preview={previews[d.id]}
+                    loading={loadingIds.has(d.id)}
+                  />
                   <div className="lander-doc-card__meta">
                     <span className="lander-doc-card__title">{d.title}</span>
                     <span className="lander-doc-card__badge">Shared</span>

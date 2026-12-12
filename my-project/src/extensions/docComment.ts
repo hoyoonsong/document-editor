@@ -1,6 +1,7 @@
 import { Mark, mergeAttributes, type CommandProps } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import { Transaction } from '@tiptap/pm/state'
+import { sanitizeFormReplies, type FormCommentReply } from '../lib/formDocBody'
 
 function applyCommentAttrUpdate(
   doc: PmNode,
@@ -14,7 +15,7 @@ function applyCommentAttrUpdate(
     const mark = node.marks.find((m) => m.type.name === 'docComment' && String(m.attrs.id) === id)
     if (!mark) return
     const next = mark.type.create(mut({ ...mark.attrs }) as Record<string, unknown>)
-    tr.removeMark(pos, pos + node.nodeSize, mark.type)
+    tr.removeMark(pos, pos + node.nodeSize, mark)
     tr.addMark(pos, pos + node.nodeSize, next)
     changed = true
   })
@@ -26,6 +27,9 @@ function applyCommentAttrUpdate(
  */
 export const DocComment = Mark.create({
   name: 'docComment',
+
+  /** Several comments may cover the same characters. */
+  excludes: '',
 
   inclusive: true,
 
@@ -60,6 +64,24 @@ export const DocComment = Mark.create({
         parseHTML: (el) => el.getAttribute('data-doc-comment-updated') ?? null,
         renderHTML: (attrs) =>
           attrs.updatedAt ? { 'data-doc-comment-updated': String(attrs.updatedAt) } : {},
+      },
+      author: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('data-doc-comment-author') ?? '',
+        renderHTML: (attrs) =>
+          attrs.author ? { 'data-doc-comment-author': String(attrs.author) } : {},
+      },
+      replies: {
+        default: null,
+        parseHTML: (el) => {
+          const list = sanitizeFormReplies(el.getAttribute('data-doc-comment-replies'))
+          return list.length ? list : null
+        },
+        renderHTML: (attrs) => {
+          const list = sanitizeFormReplies(attrs.replies)
+          if (!list.length) return {}
+          return { 'data-doc-comment-replies': JSON.stringify(list) }
+        },
       },
     }
   },
@@ -108,6 +130,40 @@ export const DocComment = Mark.create({
               ...a,
               text,
               updatedAt: new Date().toISOString(),
+            }),
+            tr,
+          )
+          if (!ok) return false
+          dispatch?.(tr)
+          return true
+        },
+      appendDocCommentReply:
+        (id: string, reply: FormCommentReply) =>
+        ({ tr, state, dispatch }: CommandProps) => {
+          const clean = sanitizeFormReplies([reply])[0]
+          if (!clean) return false
+          const ok = applyCommentAttrUpdate(
+            state.doc,
+            id,
+            (a) => ({
+              ...a,
+              replies: [...sanitizeFormReplies(a.replies), clean],
+            }),
+            tr,
+          )
+          if (!ok) return false
+          dispatch?.(tr)
+          return true
+        },
+      deleteDocCommentReply:
+        (id: string, replyId: string) =>
+        ({ tr, state, dispatch }: CommandProps) => {
+          const ok = applyCommentAttrUpdate(
+            state.doc,
+            id,
+            (a) => ({
+              ...a,
+              replies: sanitizeFormReplies(a.replies).filter((r) => r.id !== replyId),
             }),
             tr,
           )

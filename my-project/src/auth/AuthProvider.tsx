@@ -10,6 +10,7 @@ import {
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabaseClient'
 import { pushSessionToExtension } from '../lib/extensionAuthHandoff'
+import { editorAuthorDisplayName } from '../lib/editorAuthor'
 import type { FeaturePermissions } from '../lib/featurePermissions'
 import type { Database } from '../types/database'
 
@@ -110,16 +111,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session, loadProfile])
 
   const handoffSession = useCallback(
-    (s: Session | null, perms?: FeaturePermissions | null) => {
+    (
+      s: Session | null,
+      perms?: FeaturePermissions | null,
+      accountName?: string | null,
+    ) => {
       if (!s?.access_token) {
         pushSessionToExtension(null)
         return
       }
+      const named = accountName?.trim()
       pushSessionToExtension({
         accessToken: s.access_token,
         refreshToken: s.refresh_token ?? null,
         expiresAt: s.expires_at ? s.expires_at * 1000 : null,
         email: s.user?.email ?? null,
+        displayName: named && named !== 'User' ? named : null,
         userId: s.user?.id ?? null,
         featurePermissions: perms ?? null,
       })
@@ -134,7 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (cancelled) return
       setSession(s)
       setLoading(false)
-      handoffSession(s)
+      handoffSession(s, null, s?.user ? editorAuthorDisplayName(null, s.user) : null)
       if (s?.user) void loadProfile(s.user)
     })
 
@@ -142,7 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, s) => {
       setSession(s)
-      handoffSession(s)
+      handoffSession(s, null, s?.user ? editorAuthorDisplayName(null, s.user) : null)
       if (s?.user) void loadProfile(s.user)
       else applyProfileRow(null)
     })
@@ -153,11 +160,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [loadProfile, applyProfileRow, handoffSession])
 
-  // Re-push when admin feature toggles finish loading / change.
+  // Re-push when the profile name or admin feature toggles finish loading.
   useEffect(() => {
-    if (!session?.access_token || !featurePermissions) return
-    handoffSession(session, featurePermissions)
-  }, [session, featurePermissions, handoffSession])
+    if (!session?.access_token) return
+    const accountName = editorAuthorDisplayName(profile, session.user)
+    handoffSession(session, featurePermissions, accountName)
+  }, [session, profile, featurePermissions, handoffSession])
 
   const signOut = useCallback(async () => {
     pushSessionToExtension(null)

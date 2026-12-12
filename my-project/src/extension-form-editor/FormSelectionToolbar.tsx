@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
+import type { FormCommentReply } from '../lib/formDocBody'
 
 type CommentThread = {
   id: string
@@ -7,6 +8,8 @@ type CommentThread = {
   quote: string
   resolved: boolean
   updatedAt?: string | null
+  author?: string
+  replies?: FormCommentReply[]
 }
 
 type Props = {

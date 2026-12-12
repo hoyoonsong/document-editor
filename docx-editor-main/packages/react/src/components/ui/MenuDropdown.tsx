@@ -6,6 +6,7 @@
  */
 
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import type { CSSProperties, ReactNode } from 'react';
 import { MaterialSymbol } from './MaterialSymbol';
 
@@ -72,6 +73,7 @@ const menuItemStyle: CSSProperties = {
   width: '100%',
   textAlign: 'left',
   whiteSpace: 'nowrap',
+  borderRadius: 8,
 };
 
 const menuItemDisabledStyle: CSSProperties = {
@@ -135,10 +137,13 @@ export function FileDownloadSubmenu(props: {
       <button
         type="button"
         style={submenuRowStyle}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          onSaveAsDocx();
-          closeMenu();
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          window.setTimeout(() => {
+            onSaveAsDocx();
+            closeMenu();
+          }, 0);
         }}
         onMouseOver={(e) => {
           (e.currentTarget as HTMLButtonElement).style.backgroundColor =
@@ -153,10 +158,13 @@ export function FileDownloadSubmenu(props: {
       <button
         type="button"
         style={submenuRowStyle}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          onSaveAsPdf();
-          closeMenu();
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          window.setTimeout(() => {
+            onSaveAsPdf();
+            closeMenu();
+          }, 0);
         }}
         onMouseOver={(e) => {
           (e.currentTarget as HTMLButtonElement).style.backgroundColor =
@@ -213,8 +221,17 @@ export function MenuDropdown({ label, items, disabled }: MenuDropdownProps) {
       if (e.key === 'Escape') closeMenu();
     }
 
-    // Close on scroll of any ancestor (dropdown position would be stale)
-    function handleScroll() {
+    // Close when the document scrolls. Ignore the menu itself, and ignore the
+    // scroll that a click can kick off in the same turn (that was eating the
+    // first press on a menu item).
+    let ignoreScroll = true;
+    const arm = window.setTimeout(() => {
+      ignoreScroll = false;
+    }, 80);
+    function handleScroll(event: Event) {
+      if (ignoreScroll) return;
+      const target = event.target as Node | null;
+      if (target && dropdownRef.current?.contains(target)) return;
       closeMenu();
     }
 
@@ -222,18 +239,12 @@ export function MenuDropdown({ label, items, disabled }: MenuDropdownProps) {
     document.addEventListener('keydown', handleEscape);
     window.addEventListener('scroll', handleScroll, true);
     return () => {
+      window.clearTimeout(arm);
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEscape);
       window.removeEventListener('scroll', handleScroll, true);
     };
   }, [isOpen, closeMenu]);
-
-  const handleItemClick = (item: MenuItem) => {
-    if (item.disabled || item.submenuContent) return;
-    if (!item.onClick) return;
-    item.onClick();
-    closeMenu();
-  };
 
   return (
     <div style={{ position: 'relative' }}>
@@ -249,20 +260,23 @@ export function MenuDropdown({ label, items, disabled }: MenuDropdownProps) {
         <MaterialSymbol name="arrow_drop_down" size={16} />
       </button>
 
-      {isOpen && (
+      {isOpen &&
+        createPortal(
         <div
           ref={dropdownRef}
+          className="docx-menu-flyout"
           style={{
             position: 'fixed',
             top: dropdownPos.top,
             left: dropdownPos.left,
             backgroundColor: 'white',
-            border: '1px solid var(--doc-border, #d1d5db)',
-            borderRadius: 6,
-            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
-            padding: '4px 0',
-            zIndex: 10000,
+            border: '1px solid #ececef',
+            borderRadius: 12,
+            boxShadow: '0 16px 40px rgba(20, 20, 30, 0.14)',
+            padding: 6,
+            zIndex: 20000,
             minWidth: 200,
+            pointerEvents: 'auto',
           }}
           onMouseDown={(e) => e.preventDefault()}
         >
@@ -292,8 +306,16 @@ export function MenuDropdown({ label, items, disabled }: MenuDropdownProps) {
                 <button
                   type="button"
                   style={item.disabled ? menuItemDisabledStyle : menuItemStyle}
-                  onClick={() => handleItemClick(item)}
-                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (item.disabled || hasSubmenu || !item.onClick) return;
+                    const action = item.onClick;
+                    window.setTimeout(() => {
+                      action();
+                      closeMenu();
+                    }, 0);
+                  }}
                   onMouseOver={(e) => {
                     if (!item.disabled) {
                       (e.currentTarget as HTMLButtonElement).style.backgroundColor =
@@ -326,8 +348,9 @@ export function MenuDropdown({ label, items, disabled }: MenuDropdownProps) {
               </div>
             );
           })}
-        </div>
-      )}
+        </div>,
+        document.body,
+        )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 /**
- * Form-field copilot: J badge → expanded editor under the question (not a blocking modal).
+ * Form-field copilot: panda badge → expanded editor under the question (not a blocking modal).
  * Drafts restore into the form after reload even when the host site does not save.
  */
 ;(() => {
@@ -51,6 +51,9 @@
   let commentsSidebarWidth = 240
   /** Ignore outside-clicks briefly after open/resize so layout shifts don't dismiss the panel. */
   let suppressOutsideCloseUntil = 0
+  /** Wave at most once a minute, not on every field click. */
+  const HELLO_GAP_MS = 60 * 1000
+  let lastHelloAt = 0
   /** @type {HTMLElement | null} */
   let spacerEl = null
   /** @type {Element | null} */
@@ -233,6 +236,11 @@
     }
   }
 
+  const QUESTION_ITEM_SEL =
+    '[role="listitem"], .freebirdFormviewerViewItemsItemItem, [class*="QuestionItem"]'
+  const QUESTION_HEADING_SEL =
+    '[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, [class*="QuestionTitle"]'
+
   function cleanFieldLabel(raw) {
     return String(raw || '')
       .replace(/\s+/g, ' ')
@@ -241,30 +249,49 @@
       .slice(0, 120)
   }
 
-  function googleFormsQuestionTitle(el) {
-    const item =
-      el.closest?.(
-        '[role="listitem"], .freebirdFormviewerViewItemsItemItem, [class*="QuestionItem"]',
-      ) || null
-    const roots = [item, el.parentElement].filter(Boolean)
-    for (const root of roots) {
-      const q = root.querySelector?.(
-        '[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, [class*="QuestionTitle"]',
-      )
-      if (!q) continue
-      const t = cleanFieldLabel(q.textContent)
-      if (t && t.length <= 80 && t.toLowerCase() !== 'your answer') return t
+  /** Full question prompt. Do not chop it — long titles were saved as "Answer". */
+  function cleanQuestionTitle(raw) {
+    return String(raw || '')
+      .replace(/\s+/g, ' ')
+      .replace(/\*+\s*$/g, '')
+      .trim()
+      .slice(0, 1000)
+  }
+
+  function headingPrompt(heading) {
+    const title = cleanQuestionTitle(heading.textContent)
+    if (!title || title.toLowerCase() === 'your answer') return ''
+    const extra = []
+    const described = heading.getAttribute?.('aria-describedby') || ''
+    for (const id of described.split(/\s+/)) {
+      if (!id) continue
+      const node = document.getElementById(id)
+      if (!node || heading.contains(node)) continue
+      const t = cleanQuestionTitle(node.textContent)
+      if (!t || /required question/i.test(t) || title.includes(t)) continue
+      extra.push(t)
     }
-    let node = el.parentElement
-    for (let depth = 0; depth < 6 && node; depth++) {
-      const q = node.querySelector?.(
-        '[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, [class*="QuestionTitle"]',
-      )
-      if (q && !q.contains(el)) {
-        const t = cleanFieldLabel(q.textContent)
-        if (t && t.length <= 80 && t.toLowerCase() !== 'your answer') return t
-      }
+    return (extra.length ? `${title} ${extra.join(' ')}` : title).slice(0, 1000)
+  }
+
+  function googleFormsQuestionTitle(el) {
+    // Walk outward until the heading's question item contains this field.
+    // "Other" text boxes sit in a nested option row with no heading of their
+    // own; a short walk used to stop there and fall back to "Answer".
+    // Long prompts are kept whole — an 80-character cap did the same.
+    let node = el
+    for (let depth = 0; depth < 24 && node; depth++) {
       node = node.parentElement
+      if (!node || node === document.body || node === document.documentElement) break
+      const headings = node.querySelectorAll?.(QUESTION_HEADING_SEL)
+      if (!headings || headings.length === 0) continue
+      for (const q of headings) {
+        if (q.contains(el)) continue
+        const owner = q.closest?.(QUESTION_ITEM_SEL)
+        if (owner && !owner.contains(el)) continue
+        const t = headingPrompt(q)
+        if (t) return t
+      }
     }
     return ''
   }
@@ -399,6 +426,48 @@
     return true
   }
 
+  /**
+   * Site search, command palettes, and header chrome. Grammarly skips these
+   * even when the control is a plain text box.
+   */
+  function isSearchField(el) {
+    if (!(el instanceof Element)) return false
+    const role = attr(el, 'role').toLowerCase()
+    if (role === 'searchbox' || role === 'search' || role === 'combobox') return true
+    const autocomplete = attr(el, 'autocomplete').toLowerCase()
+    if (autocomplete === 'search') return true
+    const ariaAuto = attr(el, 'aria-autocomplete').toLowerCase()
+    if (ariaAuto === 'list' || ariaAuto === 'both' || ariaAuto === 'inline') return true
+    if (el instanceof HTMLInputElement && (el.type || '').toLowerCase() === 'search') return true
+
+    const bits = [
+      attr(el, 'name'),
+      attr(el, 'id'),
+      attr(el, 'placeholder'),
+      attr(el, 'aria-label'),
+      attr(el, 'aria-placeholder'),
+      attr(el, 'title'),
+    ].join(' ')
+    if (/\b(search|find|query|lookup)\b/i.test(bits)) return true
+    if (el.closest?.('[role="search"], [role="searchbox"]')) return true
+
+    const form = el.closest?.('form')
+    if (form instanceof HTMLFormElement) {
+      const formBits = `${attr(form, 'role')} ${attr(form, 'id')} ${attr(form, 'name')} ${attr(form, 'action')} ${typeof form.className === 'string' ? form.className : ''}`
+      if (/\bsearch\b/i.test(formBits)) return true
+    }
+
+    // A single-line input in the site header is a search box, not a document.
+    if (
+      el instanceof HTMLInputElement &&
+      (el.type || 'text').toLowerCase() !== 'email' &&
+      el.closest?.('header, nav, [role="banner"], [role="navigation"]')
+    ) {
+      return true
+    }
+    return false
+  }
+
   function isExcludedInput(el, { formHost = false } = {}) {
     if (!(el instanceof HTMLInputElement)) return false
     const type = (el.type || 'text').toLowerCase()
@@ -489,9 +558,7 @@
       if (rect.width < 80) return false
       // Google Forms sets rows="1" and sizes via CSS — don't require rows>=3.
       if (rows >= 2) return true
-      if (rect.height >= 40) return true
-      // Still treat wide textareas as essay-like (grow-on-type hosts).
-      if (rect.width >= 200) return true
+      if (rect.height >= 48) return true
       return false
     }
 
@@ -523,6 +590,7 @@
     if (isEditorDocumentPage()) return false
     if (el.closest?.(`#${BADGE_HOST_ID}, #${PANEL_HOST_ID}`)) return false
     if (el.hasAttribute?.(HOST_ATTR)) return false
+    if (isSearchField(el)) return false
 
     if (isEmailComposeBody(el)) return true
     if (isGoogleFormsAnswerField(el)) return true
@@ -575,18 +643,37 @@
     return null
   }
 
+  function readEditableBlocks(el) {
+    const blocks = [...el.children].filter((child) =>
+      /^(P|DIV|LI|H[1-6])$/i.test(child.tagName),
+    )
+    if (blocks.length > 1) {
+      return blocks
+        .map((block) => readEditableBlocks(block).replace(/\n+$/g, ''))
+        .join('\n')
+    }
+    if (blocks.length === 1 && blocks[0].querySelector('p, div, li')) {
+      return readEditableBlocks(blocks[0])
+    }
+    return (el.innerText || el.textContent || '').replace(/\u00a0/g, ' ').replace(/\n$/, '')
+  }
+
   function readFieldText(el) {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       return el.value || ''
     }
     if (el instanceof HTMLElement) {
-      return (el.innerText || el.textContent || '').replace(/\u00a0/g, ' ')
+      return readEditableBlocks(el)
     }
     return ''
   }
 
   function writeFieldText(el, text, isEmail) {
     const value = isEmail ? String(text).replace(/\s+/g, ' ').trim() : String(text)
+    if (el instanceof HTMLElement && !isEmail) {
+      el.style.lineHeight = '1.5'
+      el.style.whiteSpace = 'pre-wrap'
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       const proto =
         el instanceof HTMLTextAreaElement
@@ -610,7 +697,7 @@
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
-          return `<p>${escaped || '<br>'}</p>`
+          return `<p style="margin:0;line-height:1.5">${escaped || '<br>'}</p>`
         })
         .join('')
       el.innerHTML = html || '<p><br></p>'
@@ -624,13 +711,27 @@
 
   function ensureBadgeHost() {
     let host = document.getElementById(BADGE_HOST_ID)
-    if (host) return host
-    host = document.createElement('div')
-    host.id = BADGE_HOST_ID
-    host.setAttribute(HOST_ATTR, '1')
-    host.style.cssText =
-      'position:fixed;z-index:2147483645;pointer-events:none;top:0;left:0;width:0;height:0;overflow:visible;'
-    ;(document.documentElement || document.body).appendChild(host)
+    if (!host) {
+      host = document.createElement('div')
+      host.id = BADGE_HOST_ID
+      host.setAttribute(HOST_ATTR, '1')
+      host.style.cssText =
+        'position:fixed;z-index:2147483645;pointer-events:none;top:0;left:0;width:0;height:0;overflow:visible;'
+      ;(document.documentElement || document.body).appendChild(host)
+    }
+    if (host.dataset.padderSweep !== '1') {
+      host.dataset.padderSweep = '1'
+      // Drop badges this script did not create (the old Jocument "J" mark).
+      const sweep = new MutationObserver(() => {
+        for (const child of [...host.children]) {
+          if (!allBadges.has(child)) child.remove()
+        }
+      })
+      sweep.observe(host, { childList: true })
+      for (const child of [...host.children]) {
+        if (!allBadges.has(child)) child.remove()
+      }
+    }
     return host
   }
 
@@ -639,28 +740,160 @@
     const wrap = document.createElement('div')
     wrap.setAttribute(HOST_ATTR, '1')
     wrap.style.cssText =
-      'position:fixed;pointer-events:auto;width:26px;height:26px;z-index:2147483645;'
+      'position:fixed;pointer-events:auto;width:26px;height:26px;z-index:2147483645;overflow:visible;'
 
     const shadow = wrap.attachShadow({ mode: 'closed' })
     const btn = document.createElement('button')
     btn.type = 'button'
-    btn.title = 'Expand in Jocument (saves across reload)'
-    btn.setAttribute('aria-label', 'Open Jocument form editor')
-    btn.textContent = 'J'
+    btn.title = 'Expand in Padder (saves across reload)'
+    btn.setAttribute('aria-label', 'Open Padder form editor')
+    const face = document.createElement('span')
+    face.className = 'face'
+    const icon = document.createElement('img')
+    icon.alt = ''
+    // 128px source so the badge stays sharp on retina. icon32.png was the blur.
+    icon.src = chrome.runtime.getURL('icons/icon128.png')
+    const video = document.createElement('video')
+    video.muted = true
+    video.defaultMuted = true
+    video.playsInline = true
+    video.preload = 'auto'
+    video.setAttribute('aria-hidden', 'true')
+    video.src = chrome.runtime.getURL('icons/padder-hello.mp4')
+    const canvas = document.createElement('canvas')
+    // Logo sits in the middle ~56% of the square. Scale 0.39 matches the 26px
+    // resting badge. Peak stays at the wave size that already looks right.
+    const PLAY = 120
+    const PX = 360
+    canvas.width = PX
+    canvas.height = PX
+    canvas.className = 'hello'
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    face.appendChild(canvas)
+    face.appendChild(icon)
+    btn.appendChild(face)
     const style = document.createElement('style')
     style.textContent = `
       button {
-        width: 26px; height: 26px; border-radius: 7px;
-        border: 1px solid rgba(15,23,42,0.14);
-        background: #1a1a1a; color: #f5f5f0;
-        font: 700 12px/1 Georgia, serif; cursor: pointer;
-        box-shadow: 0 1px 4px rgba(0,0,0,0.16);
-        display: grid; place-items: center; padding: 0;
+        width: 26px; height: 26px; padding: 0; border: 0;
+        background: transparent; cursor: pointer;
+        display: grid; place-items: center;
       }
-      button:hover { filter: brightness(1.1); }
+      button:hover { transform: translateY(-1px); }
+      .face {
+        position: relative; width: 26px; height: 26px; display: block;
+      }
+      img {
+        width: 26px; height: 26px; display: block; position: relative; z-index: 1;
+        filter: drop-shadow(0 4px 8px rgba(11,16,32,0.22));
+      }
+      video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+      canvas.hello {
+        position: absolute; left: 50%; top: 50%;
+        width: ${PLAY}px; height: ${PLAY}px;
+        transform: translate(-50%, -50%) scale(0.39);
+        transform-origin: center;
+        opacity: 0; pointer-events: none; z-index: 2;
+        filter: drop-shadow(0 8px 14px rgba(11,16,32,0.18));
+      }
+      .face.hello img { opacity: 0; }
+      .face.hello canvas.hello { opacity: 1; }
     `
     shadow.appendChild(style)
     shadow.appendChild(btn)
+    shadow.appendChild(video)
+    let raf = 0
+    const seen = new Uint8Array(PX * PX)
+    const stack = new Int32Array(PX * PX)
+    const drawHello = () => {
+      if (!ctx || video.readyState < 2) {
+        if (!video.paused && !video.ended) raf = requestAnimationFrame(drawHello)
+        return
+      }
+      ctx.drawImage(video, 0, 0, PX, PX)
+      const frame = ctx.getImageData(0, 0, PX, PX)
+      const d = frame.data
+      const w = PX
+      const h = PX
+      // Knock out only the white backdrop. The face and belly are white too,
+      // but the navy outline encloses them, so a flood fill from the edges
+      // leaves that interior white alone.
+      seen.fill(0)
+      let top = 0
+      const push = (i) => {
+        if (seen[i]) return
+        seen[i] = 1
+        stack[top++] = i
+      }
+      for (let x = 0; x < w; x++) {
+        push(x)
+        push((h - 1) * w + x)
+      }
+      for (let y = 1; y < h - 1; y++) {
+        push(y * w)
+        push(y * w + w - 1)
+      }
+      while (top) {
+        const i = stack[--top]
+        const o = i * 4
+        const min = d[o] < d[o + 1] ? d[o] : d[o + 1]
+        const m = min < d[o + 2] ? min : d[o + 2]
+        if (m < 228) continue
+        d[o + 3] = 0
+        const x = i % w
+        if (x > 0) push(i - 1)
+        if (x < w - 1) push(i + 1)
+        if (i >= w) push(i - w)
+        if (i < (h - 1) * w) push(i + w)
+      }
+      ctx.putImageData(frame, 0, 0)
+      const t = video.currentTime || 0
+      const dur = video.duration || 6
+      const intro = 0.4
+      const outro = 0.55
+      // 0.39 matches the 26px resting badge. Peak is the wave size already in use.
+      const rest = 0.39
+      const peak = 0.64
+      let s = peak
+      if (t < intro) s = rest + (peak - rest) * (t / intro)
+      else if (t > dur - outro) {
+        const p = Math.min(1, (t - (dur - outro)) / outro)
+        s = peak - (peak - rest) * p
+      }
+      canvas.style.transform = `translate(-50%, -50%) scale(${s})`
+      if (!video.ended && !video.paused) raf = requestAnimationFrame(drawHello)
+      else face.classList.remove('hello')
+    }
+    wrap.playHello = () => {
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+      cancelAnimationFrame(raf)
+      face.classList.remove('hello')
+      const begin = () => {
+        const played = video.play()
+        if (!played) return
+        played
+          .then(() => {
+            face.classList.add('hello')
+            raf = requestAnimationFrame(drawHello)
+          })
+          .catch(() => {
+            face.classList.remove('hello')
+          })
+      }
+      if (video.currentTime > 0.05) {
+        video.addEventListener('seeked', begin, { once: true })
+        try {
+          video.currentTime = 0
+        } catch {
+          begin()
+        }
+      } else begin()
+    }
+    wrap.stopHello = () => {
+      cancelAnimationFrame(raf)
+      face.classList.remove('hello')
+      video.pause()
+    }
     const openFromBadge = (e) => {
       e.preventDefault()
       e.stopPropagation()
@@ -674,37 +907,67 @@
     btn.addEventListener('pointerdown', openFromBadge)
     btn.addEventListener('mousedown', openFromBadge)
     btn.addEventListener('click', openFromBadge)
-    host.appendChild(wrap)
     badgeByField.set(field, wrap)
     allBadges.add(wrap)
+    host.appendChild(wrap)
     return wrap
   }
 
   function positionBadge(field, badge) {
     const rect = field.getBoundingClientRect()
     if (rect.width < 8 || rect.height < 8) {
+      badge.stopHello?.()
       badge.style.display = 'none'
       return
     }
     badge.style.display = 'block'
-    badge.style.top = `${Math.min(window.innerHeight - 32, Math.max(4, rect.bottom - 30))}px`
-    badge.style.left = `${Math.min(window.innerWidth - 32, Math.max(4, rect.right - 30))}px`
+    const size = 26
+    badge.style.top = `${Math.min(window.innerHeight - size - 8, Math.max(4, rect.bottom - size - 2))}px`
+    badge.style.left = `${Math.min(window.innerWidth - size - 8, Math.max(4, rect.right - size))}px`
   }
 
   function hideOtherBadges(keepField) {
     for (const badge of allBadges) {
       const keep = keepField && badgeByField.get(keepField) === badge
-      if (!keep) badge.style.display = 'none'
+      if (!keep) {
+        badge.stopHello?.()
+        badge.style.display = 'none'
+      }
     }
+  }
+
+  function hideActiveBadge() {
+    if (panelTarget) return
+    if (activeField) {
+      const badge = badgeByField.get(activeField)
+      if (badge) {
+        badge.stopHello?.()
+        badge.style.display = 'none'
+      }
+    }
+    activeField = null
+  }
+
+  function isOurUi(node) {
+    return node instanceof Element && Boolean(node.closest?.(`[${HOST_ATTR}]`))
   }
 
   function showBadgeFor(field) {
     if (!isEligibleField(field)) return false
     let badge = badgeByField.get(field)
+    const created = !badge
     if (!badge) badge = createBadgeButton(field)
+    const wasHidden = badge.style.display === 'none'
+    const switched = activeField !== field
     activeField = field
     hideOtherBadges(field)
     positionBadge(field, badge)
+    // Wave on the first look, then at most once a minute. Other clicks just show the mark.
+    const now = Date.now()
+    if ((created || wasHidden || switched) && now - lastHelloAt >= HELLO_GAP_MS) {
+      lastHelloAt = now
+      badge.playHello?.()
+    }
     return true
   }
 
@@ -831,10 +1094,10 @@
 
     const frame = document.createElement('iframe')
     frame.id = 'jocument-form-editor-frame'
-    frame.title = 'Jocument form editor'
+    frame.title = 'Padder form editor'
     frame.allow = 'clipboard-write'
     frame.style.cssText =
-      'flex:1;width:100%;border:0;background:#fbfaf7;min-height:0;'
+      'flex:1;width:100%;border:0;background:#f6f7f9;min-height:0;'
     // Cache-bust so a reloaded extension doesn't keep a dead document.
     frame.src = `${editorPageUrl()}?v=${Date.now()}`
     frame.addEventListener('load', () => {
@@ -870,8 +1133,8 @@
     host.setAttribute(HOST_ATTR, '1')
     host.style.cssText =
       'position:fixed;z-index:2147483646;display:none;flex-direction:column;' +
-      'background:#fbfaf7;border:1px solid #d9d3c8;border-radius:10px;' +
-      'box-shadow:0 12px 40px rgba(15,23,42,0.2);overflow:hidden;min-width:200px;min-height:120px;'
+      'background:#fff;border:1px solid #e6e7eb;border-radius:16px;' +
+      'box-shadow:0 16px 40px rgba(11,16,32,0.14);overflow:hidden;min-width:200px;min-height:120px;'
 
     const handle = document.createElement('div')
     handle.setAttribute(HOST_ATTR, '1')
@@ -879,8 +1142,8 @@
     handle.title = 'Drag to resize'
     handle.style.cssText =
       'position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;' +
-      'background:linear-gradient(135deg,transparent 50%,#bbb 50%,#bbb 60%,transparent 60%,' +
-      'transparent 70%,#bbb 70%,#bbb 80%,transparent 80%);z-index:2;'
+      'background:linear-gradient(135deg,transparent 50%,#c5c8d4 50%,#c5c8d4 60%,transparent 60%,' +
+      'transparent 70%,#c5c8d4 70%,#c5c8d4 80%,transparent 80%);z-index:2;'
 
     handle.addEventListener('pointerdown', (e) => {
       e.preventDefault()
@@ -1102,6 +1365,8 @@
         pageTitle: document.title || '',
         fieldIndex: fieldIndexOnPage(field),
         initialText: readFieldText(field),
+        // Typed in the form box since the last document apply — open on that.
+        preferFormText: userEditedFields.has(field),
         pageFields: collectPageFields(),
         layout: 'expanded',
       },
@@ -1138,6 +1403,7 @@
             label: target.label,
             hostname: location.hostname,
             pagePath: pagePathname(),
+            pageUrl: location.href,
             fieldIndex: target.field ? fieldIndexOnPage(target.field) : undefined,
             title: `Form · ${location.hostname}`.slice(0, 120),
           },
@@ -1177,17 +1443,55 @@
     return out
   }
 
-  /** On Google Forms, surface the badge even before a perfect focus event. */
-  function scanGoogleFormsBadges() {
-    if (!isGoogleFormsHost()) return
+  /** Fields the user changed in the form box. Document pulls must not overwrite these. */
+  const userEditedFields = new WeakSet()
+  /** Last text we wrote from the document, so a later edit can flow in again once they match. */
+  const lastDocApplied = new WeakMap()
+  let docPullInFlight = false
+
+  function noteUserEdit(target) {
+    const field = resolveFieldFromEventTarget(target)
+    if (field) userEditedFields.add(field)
+  }
+
+  function applyDocDrafts(drafts) {
     const fields = collectEligibleFields(document)
-    const ae = document.activeElement
-    const focused = resolveFieldFromEventTarget(ae)
-    if (focused) {
-      showBadgeFor(focused)
-      return
+    for (const field of fields) {
+      if (panelTarget?.field === field) continue
+      const key = stableFieldKey(field)
+      const text = drafts[key]
+      if (typeof text !== 'string' || !text.trim()) continue
+      const current = readFieldText(field)
+      if (current === text) {
+        lastDocApplied.set(field, text)
+        userEditedFields.delete(field)
+        continue
+      }
+      if (userEditedFields.has(field)) continue
+      const active = document.activeElement
+      if (active && (active === field || field.contains(active))) continue
+      writeFieldText(field, text, isEmailField(field))
+      lastDocApplied.set(field, text)
     }
-    if (fields[0]) showBadgeFor(fields[0])
+  }
+
+  /** Fill form boxes from the document. Does not open the editor. */
+  function pullDocIntoFields() {
+    if (isEditorDocumentPage() || document.hidden || docPullInFlight) return
+    if (collectEligibleFields(document).length === 0) return
+    docPullInFlight = true
+    try {
+      chrome.runtime.sendMessage(
+        { type: 'PULL_FORM_PAGE_FROM_DOC', pagePrefix: pagePrefix() },
+        (resp) => {
+          docPullInFlight = false
+          if (chrome.runtime.lastError || !resp?.ok || !resp.drafts) return
+          applyDocDrafts(resp.drafts)
+        },
+      )
+    } catch {
+      docPullInFlight = false
+    }
   }
 
   function restoreDrafts() {
@@ -1211,7 +1515,6 @@
             }
             writeFieldText(field, draft.plaintext, isEmailField(field))
             restoredFields.add(field)
-            showBadgeFor(field)
           }
         },
       )
@@ -1246,6 +1549,9 @@
       if (!panelTarget) return
       const text = typeof data.text === 'string' ? data.text : ''
       writeFieldText(panelTarget.field, text, panelTarget.isEmail)
+      // Done pushed this to the document, so the box matches the doc again.
+      userEditedFields.delete(panelTarget.field)
+      lastDocApplied.set(panelTarget.field, text)
       dirtyCloseText = text
       void persistDraft(panelTarget, text)
       if (data.close) closePanel(false)
@@ -1286,10 +1592,21 @@
   })
 
   document.addEventListener(
+    'input',
+    (ev) => {
+      if (!ev.isTrusted) return
+      noteUserEdit(ev.target)
+    },
+    true,
+  )
+
+  document.addEventListener(
     'focusin',
     (ev) => {
+      if (isOurUi(ev.target)) return
       const field = resolveFieldFromEventTarget(ev.target)
       if (field) onFieldActivate(field)
+      else hideActiveBadge()
     },
     true,
   )
@@ -1297,8 +1614,10 @@
   document.addEventListener(
     'pointerdown',
     (ev) => {
+      if (isOurUi(ev.target)) return
       const field = resolveFieldFromEventTarget(ev.target)
       if (field) onFieldActivate(field)
+      else hideActiveBadge()
     },
     true,
   )
@@ -1326,7 +1645,6 @@
     const ae = document.activeElement
     const field = resolveFieldFromEventTarget(ae)
     if (field) showBadgeFor(field)
-    else scanGoogleFormsBadges()
   })
   try {
     mo.observe(document.documentElement, { childList: true, subtree: true })
@@ -1334,12 +1652,16 @@
     /* ignore */
   }
 
-  // Initial restore (after SPA paint)
+  // Initial restore (after SPA paint), then keep boxes on the latest document.
   setTimeout(restoreDrafts, 300)
   setTimeout(restoreDrafts, 1200)
   setTimeout(restoreDrafts, 3000)
-  setTimeout(scanGoogleFormsBadges, 400)
-  setTimeout(scanGoogleFormsBadges, 1500)
+  setTimeout(pullDocIntoFields, 800)
+  setTimeout(pullDocIntoFields, 2500)
+  setInterval(pullDocIntoFields, 4000)
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pullDocIntoFields()
+  })
 
   chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'PING_FORM_COPILOT') {

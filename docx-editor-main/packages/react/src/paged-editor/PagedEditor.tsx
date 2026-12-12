@@ -83,7 +83,7 @@ import {
 } from '@eigenpal/docx-core/layout-bridge';
 import { hitTestFragment, hitTestTableCell, getPageTop } from '@eigenpal/docx-core/layout-bridge';
 import { clickToPosition } from '@eigenpal/docx-core/layout-bridge';
-import { clickToPositionDom } from '@eigenpal/docx-core/layout-bridge';
+import { clickToPositionDom, getSelectionRectsFromDom } from '@eigenpal/docx-core/layout-bridge';
 import {
   findBodyEmptyRuns,
   findBodyPmAnchor,
@@ -2148,77 +2148,15 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
 
           if (overlay && pagesContainerRef.current) {
             const overlayRect = overlay.getBoundingClientRect();
-            const domRects: SelectionRect[] = [];
-
-            const spans = findBodyPmSpans(pagesContainerRef.current);
-
-            for (const spanEl of spans) {
-              const pmStart = Number(spanEl.dataset.pmStart);
-              const pmEnd = Number(spanEl.dataset.pmEnd);
-
-              // Check if this span overlaps with selection
-              if (pmEnd > from && pmStart < to) {
-                // Special handling for tab spans - highlight the full visual width
-                if (spanEl.classList.contains('layout-run-tab')) {
-                  const spanRect = spanEl.getBoundingClientRect();
-                  const pageEl = spanEl.closest('.layout-page');
-                  const pageIndex = pageEl
-                    ? Number((pageEl as HTMLElement).dataset.pageNumber) - 1
-                    : 0;
-
-                  domRects.push({
-                    x: (spanRect.left - overlayRect.left) / zoom,
-                    y: (spanRect.top - overlayRect.top) / zoom,
-                    width: spanRect.width / zoom,
-                    height: spanRect.height / zoom,
-                    pageIndex,
-                  });
-                  continue;
-                }
-
-                // Find the text node — may be a direct child or inside an <a> for hyperlinks
-                let textNode: Text | null = null;
-                if (spanEl.firstChild?.nodeType === Node.TEXT_NODE) {
-                  textNode = spanEl.firstChild as Text;
-                } else if (
-                  spanEl.firstChild?.nodeType === Node.ELEMENT_NODE &&
-                  (spanEl.firstChild as HTMLElement).tagName === 'A' &&
-                  spanEl.firstChild.firstChild?.nodeType === Node.TEXT_NODE
-                ) {
-                  textNode = spanEl.firstChild.firstChild as Text;
-                }
-                if (!textNode) continue;
-                const ownerDoc = spanEl.ownerDocument;
-                if (!ownerDoc) continue;
-
-                // Calculate the character range within this span
-                const startChar = Math.max(0, from - pmStart);
-                const endChar = Math.min(textNode.length, to - pmStart);
-
-                if (startChar < endChar) {
-                  const range = ownerDoc.createRange();
-                  range.setStart(textNode, startChar);
-                  range.setEnd(textNode, endChar);
-
-                  // Get all client rects for this range (handles line wraps)
-                  const clientRects = range.getClientRects();
-                  for (const rect of Array.from(clientRects)) {
-                    const pageEl = spanEl.closest('.layout-page');
-                    const pageIndex = pageEl
-                      ? Number((pageEl as HTMLElement).dataset.pageNumber) - 1
-                      : 0;
-
-                    domRects.push({
-                      x: (rect.left - overlayRect.left) / zoom,
-                      y: (rect.top - overlayRect.top) / zoom,
-                      width: rect.width / zoom,
-                      height: rect.height / zoom,
-                      pageIndex,
-                    });
-                  }
-                }
-              }
-            }
+            // Line boxes, not glyph boxes: the highlight fills the leading and
+            // the blank area after a line when the break is part of the selection.
+            const domRects: SelectionRect[] = getSelectionRectsFromDom(
+              pagesContainerRef.current,
+              from,
+              to,
+              overlayRect,
+              zoom
+            );
 
             if (domRects.length > 0) {
               setSelectionRects(domRects);

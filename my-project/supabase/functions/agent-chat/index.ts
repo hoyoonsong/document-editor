@@ -32,7 +32,7 @@ const LITE_SYSTEM_PROMPT = `You are a writing assistant inside a document editor
 
 Help with general writing advice, brainstorming, and questions they paste into the chat. Be concise. If they need document-specific help, suggest upgrading their plan or pasting relevant excerpts.`
 
-const FORM_COPILOT_SYSTEM_PROMPT = `You are a writing assistant in a Cursor-style sidebar next to a web form field (same agent tools as the Jocument document editor).
+const FORM_COPILOT_SYSTEM_PROMPT = `You are a writing assistant in a Cursor-style sidebar next to a web form field (same agent tools as the Padder document editor).
 
 Capabilities (via tools):
 - read_document / find_text / read_selection — inspect the field draft (paragraphs tagged with paraId)

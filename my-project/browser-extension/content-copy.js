@@ -1,3 +1,8 @@
+/** One listener set per frame. Manifest + dynamic injection used to stack two. */
+;(() => {
+if (globalThis.__jocumentCopyListener) return
+globalThis.__jocumentCopyListener = true
+
 /** Skip copies inside the doc editor so we keep the external site as source. */
 function isDocumentEditorPage() {
   return /\/document\/[0-9a-f-]{8,}/i.test(location.pathname)
@@ -35,7 +40,9 @@ function recordCopy(trigger) {
 
   const url = pageUrlForRecord()
   const now = Date.now()
-  if (url.startsWith('http') && url === lastRecorded.url && now - lastRecorded.at < 40) {
+  // Copy, cut, and the Cmd/Ctrl+C keyup fallback all fire for one shortcut.
+  // Keep a single record; a later copy on the same page still counts.
+  if (url.startsWith('http') && url === lastRecorded.url && now - lastRecorded.at < 1500) {
     return
   }
   if (url.startsWith('http')) lastRecorded = { url, at: now }
@@ -143,3 +150,4 @@ if (!isDocumentEditorPage()) {
   })
   void chrome.runtime.sendMessage({ type: 'ENSURE_COPY_SCRIPTS' })
 }
+})()

@@ -17,8 +17,13 @@ import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import Underline from '@tiptap/extension-underline'
 import {
+  addsOnlyLineBreaks,
   applyFormCommentsToHtml,
+  htmlToPlainText,
+  normalizeFormEditorHtml,
   plainTextToHtml,
+  sanitizeFormReplies,
+  type FormCommentReply,
   type FormCommentThread,
 } from '../lib/formDocBody'
 import { DocComment } from '../extensions/docComment'
@@ -97,6 +102,16 @@ class FormShellErrorBoundary extends Component<
   }
 }
 
+/** Signed-in account name. "You" is not a person — show this instead. */
+let accountCommentName = ''
+
+function authorOrAccount(author?: string | null): string | undefined {
+  const account = accountCommentName.trim()
+  const raw = typeof author === 'string' ? author.trim() : ''
+  if (account && account !== 'You' && (!raw || raw === 'You')) return account
+  return raw || undefined
+}
+
 function collectCommentThreads(editor: Editor | null): CommentThread[] {
   if (!editor) return []
   const byId = new Map<string, CommentThread>()
@@ -107,17 +122,36 @@ function collectCommentThreads(editor: Editor | null): CommentThread[] {
       const id = String(mark.attrs.id || '')
       if (!id) continue
       const quote = node.text || ''
+      const author = authorOrAccount(
+        typeof mark.attrs.author === 'string' ? mark.attrs.author : undefined,
+      )
+      const replies = sanitizeFormReplies(mark.attrs.replies).map((reply) => {
+        const replyAuthor = authorOrAccount(reply.author)
+        return replyAuthor && replyAuthor !== reply.author
+          ? { ...reply, author: replyAuthor }
+          : reply
+      })
+      const updatedAt =
+        typeof mark.attrs.updatedAt === 'string' ? mark.attrs.updatedAt : null
       const prev = byId.get(id)
       if (prev) {
         prev.quote = `${prev.quote}${quote}`
+        if (!prev.author && author) prev.author = author
+        const prevAt = prev.updatedAt ?? ''
+        const nextAt = updatedAt ?? ''
+        if (nextAt > prevAt || (nextAt === prevAt && replies.length >= (prev.replies?.length ?? 0))) {
+          prev.replies = replies
+          if (updatedAt) prev.updatedAt = updatedAt
+        }
       } else {
         byId.set(id, {
           id,
           text: String(mark.attrs.text || ''),
           quote,
           resolved: mark.attrs.resolved === true,
-          updatedAt:
-            typeof mark.attrs.updatedAt === 'string' ? mark.attrs.updatedAt : null,
+          updatedAt,
+          ...(author ? { author } : {}),
+          ...(replies.length ? { replies } : {}),
         })
       }
     }
@@ -143,12 +177,15 @@ type InitPayload = {
   pageTitle: string
   fieldIndex?: number
   initialText: string
+  /** User typed in the form box. Show that text; Done pushes it to the doc. */
+  preferFormText?: boolean
   pageFields?: PageFieldSnapshot[]
 }
 
 type SessionInfo = {
   signedIn: boolean
   email?: string | null
+  displayName?: string | null
   appOrigin?: string | null
   featurePermissions?: FeaturePermissions | null
   canUseAiAutofill?: boolean
@@ -188,6 +225,7 @@ function FormEditorApp() {
     label: string
     hostname: string
     pagePath: string
+    pageUrl: string
     pageTitle: string
     fieldIndex: number
     pageFields: PageFieldSnapshot[]
@@ -234,7 +272,7 @@ function FormEditorApp() {
     postToParent({
       type: 'JOCUMENT_FORM_COMMENTS_LAYOUT',
       open: commentsOpen,
-      commentsWidth: 240,
+      commentsWidth: 300,
     })
   }, [commentsOpen])
 
@@ -244,15 +282,23 @@ function FormEditorApp() {
         ok?: boolean
         signedIn?: boolean
         email?: string | null
+        displayName?: string | null
         appOrigin?: string | null
         featurePermissions?: FeaturePermissions | null
         canUseAiAutofill?: boolean
         canUseAiAgent?: boolean
       }>({ type: 'GET_JOCUMENT_SESSION' })
       const perms = resp?.featurePermissions ?? null
+      const displayName =
+        typeof resp?.displayName === 'string' ? resp.displayName : null
+      const emailName = resp?.email?.trim().split('@')[0]?.trim() || ''
+      const named = displayName?.trim()
+      accountCommentName =
+        named && named !== 'You' && named !== 'User' ? named : emailName
       const next: SessionInfo = {
         signedIn: Boolean(resp?.signedIn),
         email: resp?.email ?? null,
+        displayName: accountCommentName || displayName,
         appOrigin: resp?.appOrigin ?? (await resolveAppOriginFallback()),
         featurePermissions: perms,
         canUseAiAutofill:
@@ -296,6 +342,7 @@ function FormEditorApp() {
         pagePath,
         pageTitle,
         fieldIndex,
+        pageUrl: metaRef.current?.pageUrl,
       })
       if (!resp?.ok || !resp.documentId) return null
       setDocId(resp.documentId)
@@ -322,6 +369,7 @@ function FormEditorApp() {
         label: m.label,
         hostname: m.hostname,
         pagePath: m.pagePath,
+        pageUrl: m.pageUrl,
         pageTitle: m.pageTitle,
         fieldIndex: m.fieldIndex,
         documentId: docIdRef.current,
@@ -339,7 +387,7 @@ function FormEditorApp() {
       if (!m) return false
       const signedIn = await refreshSession()
       if (!signedIn) {
-        setHint('Sign in to save to Jocument')
+        setHint('Sign in to save to Padder')
         return false
       }
       let id = docIdRef.current
@@ -371,6 +419,7 @@ function FormEditorApp() {
           hostname: m.hostname,
           label: m.label,
           pagePath: m.pagePath,
+          pageUrl: m.pageUrl,
           pageTitle: m.pageTitle,
           fieldIndex: m.fieldIndex,
           plaintext: plain,
@@ -552,6 +601,7 @@ function FormEditorApp() {
         label: payload.label,
         hostname: payload.hostname,
         pagePath,
+        pageUrl: payload.pageUrl || '',
         pageTitle,
         fieldIndex,
         pageFields,
@@ -577,11 +627,13 @@ function FormEditorApp() {
         comments?: FormCommentThread[] | null
       }
 
-      const pullLink = async (waitMs = 0): Promise<DocLink | null> => {
+      const pullLink = async (waitMs = 0, fieldText?: string): Promise<DocLink | null> => {
         try {
           return await sendBg<DocLink>({
             type: 'GET_FORM_DOC_LINK',
             fieldKey: payload.fieldKey,
+            label: payload.label,
+            fieldText: fieldText ?? payload.initialText ?? '',
             waitMs,
           })
         } catch {
@@ -589,7 +641,11 @@ function FormEditorApp() {
         }
       }
 
-      const applyLinkContent = (link: DocLink | null, seedFallback: string) => {
+      const applyLinkContent = (
+        link: DocLink | null,
+        seedFallback: string,
+        keepFormText: boolean,
+      ) => {
         let seed = seedFallback
         let usedCloudText = false
         let richHtml: string | null = null
@@ -605,19 +661,29 @@ function FormEditorApp() {
         if (typeof link?.html === 'string' && link.html.trim()) {
           richHtml = link.html
         }
-        if (typeof link?.plaintext === 'string') {
+        if (!keepFormText && typeof link?.plaintext === 'string') {
           const cloud = link.plaintext
-          // Never replace non-empty form/local text with an empty cloud pull.
-          if (cloud.trim() || !seedFallback.trim()) {
+          // Never replace non-empty form text with an empty pull, and never
+          // replace it with the same words plus extra line breaks.
+          if (
+            (cloud.trim() || !seedFallback.trim()) &&
+            !addsOnlyLineBreaks(seedFallback, cloud)
+          ) {
             seed = cloud
             usedCloudText = true
-            postToParent({ type: 'JOCUMENT_FORM_DIRTY', text: seed })
           }
         }
         if (Array.isArray(link?.comments)) {
-          cloudComments = link.comments.filter(
-            (c) => c && typeof c.text === 'string' && c.text.trim(),
-          )
+          cloudComments = link.comments
+            .filter((c) => c && typeof c.text === 'string' && c.text.trim())
+            .map((c) => ({
+              ...c,
+              author: authorOrAccount(c.author) ?? c.author,
+              replies: c.replies?.map((r) => ({
+                ...r,
+                author: authorOrAccount(r.author) ?? r.author,
+              })),
+            }))
         }
         if (editor) {
           let html = payload.isEmail
@@ -625,37 +691,68 @@ function FormEditorApp() {
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')}</p>`
-            : usedCloudText && richHtml
-              ? richHtml
-              : plainTextToHtml(seed)
-          if (!payload.isEmail && cloudComments.length > 0) {
-            html = applyFormCommentsToHtml(
-              usedCloudText && richHtml ? richHtml : plainTextToHtml(seed),
-              cloudComments,
-            )
+            : plainTextToHtml(seed)
+          if (
+            !payload.isEmail &&
+            usedCloudText &&
+            richHtml &&
+            htmlToPlainText(richHtml) === seed
+          ) {
+            html = richHtml
           }
+          if (cloudComments.length > 0) {
+            html = applyFormCommentsToHtml(html, cloudComments)
+          }
+          html = normalizeFormEditorHtml(html)
           const prevPlain = plainTextAcceptingChanges(editor)
           const nextPlain = seed
+          const commentStamp = (
+            list: { id: string; text: string; resolved?: boolean; replies?: FormCommentReply[] }[],
+          ) =>
+            list
+              .map(
+                (c) =>
+                  `${c.id}\t${c.text}\t${c.resolved ? 1 : 0}\t${(c.replies ?? [])
+                    .map((r) => `${r.id}:${r.text}`)
+                    .join(',')}`,
+              )
+              .join('|')
           // Skip no-op reloads so a late retry doesn't clobber in-popup typing.
-          if (
+          // Reply-only edits keep the same thread count, so compare the thread
+          // contents and not just how many highlights there are.
+          const loaded =
             prevPlain !== nextPlain ||
             (cloudComments.length > 0 &&
-              collectCommentThreads(editor).length !== cloudComments.length)
-          ) {
+              commentStamp(collectCommentThreads(editor)) !== commentStamp(cloudComments))
+          if (loaded) {
             editor.commands.setContent(html, { emitUpdate: false })
-            const threads = collectCommentThreads(editor)
-            setComments(threads)
-            if (threads.some((t) => !t.resolved)) setCommentsOpen(true)
           }
+          const threads = collectCommentThreads(editor)
+          const visible =
+            threads.length > 0
+              ? threads
+              : cloudComments.map((c) => ({
+                  id: c.id,
+                  text: c.text,
+                  quote: c.quote,
+                  resolved: Boolean(c.resolved),
+                  updatedAt: c.updatedAt ?? null,
+                  ...(c.author ? { author: c.author } : {}),
+                  ...(c.replies?.length ? { replies: c.replies } : {}),
+                }))
+          setComments(visible)
+          if (loaded && visible.some((t) => !t.resolved)) setCommentsOpen(true)
         }
         return seed
       }
 
       const formSeed = payload.initialText || ''
-      let seed = applyLinkContent(await pullLink(0), formSeed)
-      requestAnimationFrame(() => editor?.commands.focus('end'))
-
+      // What they typed in the form box wins over the document until Done.
+      const preferForm = Boolean(payload.preferFormText) && formSeed.trim().length > 0
+      // Name has to be known before comments are painted, or they stay "You".
       const signedIn = await refreshSession()
+      let seed = applyLinkContent(await pullLink(0, formSeed), formSeed, preferForm)
+      requestAnimationFrame(() => editor?.commands.focus('end'))
       if (signedIn) {
         const id = await ensureDocument(
           payload.fieldKey,
@@ -665,20 +762,21 @@ function FormEditorApp() {
           pageTitle,
           fieldIndex,
         )
-        // Sync current seed — but never push an empty wipe when the form field
-        // still has text (bad cloud section match).
-        if (id && (seed.trim() || !formSeed.trim())) syncPlain(seed)
-        if (id && editor && seed.trim().length >= 10) {
+        // Form-box edits wait for Done. Document text still syncs on open.
+        if (!preferForm && id && (seed.trim() || !formSeed.trim())) syncPlain(seed)
+        if (!preferForm && id && editor && seed.trim().length >= 10) {
           editor.commands.focus('end')
           editor.view.dispatch(editor.state.tr.setMeta('formCopilotNudge', true))
         }
         // Second pull after a short wait — catches doc-editor flushes that were
-        // still in flight when the popup opened.
+        // still in flight when the popup opened. Form-box text stays put when
+        // they typed in the field; comments from the document still load.
         if (id) {
-          const retry = await pullLink(400)
+          const liveText = editor ? plainTextAcceptingChanges(editor) : seed
+          const retry = await pullLink(400, liveText || formSeed)
           if (retry) {
-            const next = applyLinkContent(retry, seed)
-            if (next !== seed && next.trim()) {
+            const next = applyLinkContent(retry, seed, preferForm)
+            if (!preferForm && next !== seed && next.trim()) {
               seed = next
               syncPlain(seed)
             }
@@ -873,6 +971,18 @@ function FormEditorApp() {
     setCommentOpen(true)
   }
 
+  const commentAuthor = () => accountCommentName || session.displayName?.trim() || 'You'
+
+  // Text keeps its short debounce. A posted comment, reply, or resolve should
+  // reach the document immediately instead of waiting for Done.
+  const persistCommentChange = () => {
+    const plain = plainNow()
+    if (syncTimer.current) window.clearTimeout(syncTimer.current)
+    if (draftTimer.current) window.clearTimeout(draftTimer.current)
+    void saveLocalDraft(plain)
+    void flushCloudSync(plain)
+  }
+
   const applyComment = (text: string) => {
     if (!editor) return
     const { from, to, empty } = editor.state.selection
@@ -881,19 +991,22 @@ function FormEditorApp() {
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
         : `c-${Date.now()}`
-    editor
-      .chain()
-      .focus()
-      .setTextSelection({ from, to })
-      .setMark('docComment', {
-        id,
-        text,
-        resolved: false,
-        updatedAt: new Date().toISOString(),
-      })
-      .run()
+    const markType = editor.schema.marks.docComment
+    if (!markType) return
+    // addMark keeps any comment already on this range. setMark would copy the
+    // old thread's attributes and replace it.
+    const mark = markType.create({
+      id,
+      text,
+      author: commentAuthor(),
+      resolved: false,
+      updatedAt: new Date().toISOString(),
+      replies: null,
+    })
+    editor.view.dispatch(editor.state.tr.addMark(from, to, mark))
     setComments(collectCommentThreads(editor))
     setCommentsOpen(true)
+    persistCommentChange()
     setHint('Comment added')
     window.setTimeout(() => setHint(null), 2000)
   }
@@ -913,13 +1026,52 @@ function FormEditorApp() {
     editor.chain().focus().setTextSelection(found).run()
   }
 
+  const commentCmds = () =>
+    editor?.commands as
+      | (typeof editor.commands & {
+          setDocCommentResolved?: (id: string, resolved: boolean) => boolean
+          appendDocCommentReply?: (id: string, reply: FormCommentReply) => boolean
+          deleteDocCommentReply?: (id: string, replyId: string) => boolean
+        })
+      | undefined
+
   const resolveComment = (id: string) => {
     if (!editor) return
-    const cmds = editor.commands as typeof editor.commands & {
-      setDocCommentResolved?: (id: string, resolved: boolean) => boolean
-    }
-    cmds.setDocCommentResolved?.(id, true)
+    commentCmds()?.setDocCommentResolved?.(id, true)
     setComments(collectCommentThreads(editor))
+    persistCommentChange()
+  }
+
+  const reopenComment = (id: string) => {
+    if (!editor) return
+    commentCmds()?.setDocCommentResolved?.(id, false)
+    setComments(collectCommentThreads(editor))
+    persistCommentChange()
+  }
+
+  const replyToComment = (id: string, text: string) => {
+    if (!editor) return
+    const reply: FormCommentReply = {
+      id:
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `r-${Date.now()}`,
+      text: text.trim(),
+      author: commentAuthor(),
+      createdAt: new Date().toISOString(),
+    }
+    if (!reply.text) return
+    commentCmds()?.appendDocCommentReply?.(id, reply)
+    setComments(collectCommentThreads(editor))
+    setCommentsOpen(true)
+    persistCommentChange()
+  }
+
+  const deleteReply = (id: string, replyId: string) => {
+    if (!editor) return
+    commentCmds()?.deleteDocCommentReply?.(id, replyId)
+    setComments(collectCommentThreads(editor))
+    persistCommentChange()
   }
 
   const deleteComment = (id: string) => {
@@ -931,10 +1083,11 @@ function FormEditorApp() {
         (m) => m.type.name === 'docComment' && String(m.attrs.id) === id,
       )
       if (!mark) return
-      tr.removeMark(pos, pos + node.nodeSize, mark.type)
+      tr.removeMark(pos, pos + node.nodeSize, mark)
     })
     if (tr.docChanged) editor.view.dispatch(tr)
     setComments(collectCommentThreads(editor))
+    persistCommentChange()
   }
 
   const shellClass = [
@@ -951,9 +1104,13 @@ function FormEditorApp() {
       {commentsOpen ? (
         <FormCommentsSidebar
           comments={comments}
+          accountName={commentAuthor()}
           onFocus={focusComment}
           onResolve={resolveComment}
+          onReopen={reopenComment}
           onDelete={deleteComment}
+          onReply={replyToComment}
+          onDeleteReply={deleteReply}
           onClose={() => setCommentsOpen(false)}
         />
       ) : null}
@@ -1102,7 +1259,7 @@ function FormEditorApp() {
                     .replace(/&/g, '&amp;')
                     .replace(/</g, '&lt;')
                     .replace(/>/g, '&gt;')}</p>`
-                : plainTextToHtml(text)
+                : normalizeFormEditorHtml(plainTextToHtml(text))
               editor.commands.setContent(html)
               refreshPending()
             }}

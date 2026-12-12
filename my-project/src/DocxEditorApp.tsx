@@ -8,6 +8,8 @@ import {
   type Document,
   type Comment,
 } from "@eigenpal/docx-js-editor";
+import { DocumentEditorChrome } from "./components/DocumentEditorChrome";
+import { DocumentShareDialog } from "./components/DocumentShareDialog";
 import { DocumentTrashedBanner } from "./components/DocumentTrashedBanner";
 import { DocumentVersionHistory } from "./components/DocumentVersionHistory";
 import { GeneralPurposeAgentPanel, type AgentComposerAttachment } from "./components/GeneralPurposeAgentPanel";
@@ -19,7 +21,20 @@ import {
   type DocTab,
 } from "./components/DocumentTabsSidebar";
 import { IcDocsTab } from "./components/DocsIcons";
-import { buildOutline, type OutlineItem } from "./docxOutline";
+import {
+  buildOutline,
+  headingParaIdForBlock,
+  sectionTextRange,
+  type OutlineBlock,
+  type OutlineItem,
+} from "./docxOutline";
+import {
+  docTabFromWorkspace,
+  FORM_PULLED_FROM_PREFIX,
+  formSourceDisplay,
+  mergeTabSourceUrls,
+  requestFormSourcePages,
+} from "./formSourcePages";
 import { createDocxSmartTypingPlugin } from "./docxSmartTypingPlugin";
 import {
   createDocxAutofillPlugin,
@@ -33,6 +48,7 @@ import type { AiQuota } from "./lib/aiUsageLimits";
 import { fetchAgentQuotaRpc, fetchAutofillQuotaRpc } from "./lib/aiQuota";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useAuth } from "./auth/AuthProvider";
+import { editorAuthorDisplayName } from "./lib/editorAuthor";
 import { useAiAgentAccess } from "./hooks/useAiAgentAccess";
 import { useAiAutofillAccess } from "./hooks/useAiAutofillAccess";
 import { useAiReportAccess } from "./hooks/useAiReportAccess";
@@ -197,13 +213,7 @@ function parseCloudWorkspace(json: Json | null): CloudWorkspace | null {
   const o = json as Record<string, unknown>;
   if (o.v !== 1 || !Array.isArray(o.tabs)) return null;
   const tabs = o.tabs
-    .map((t): DocTab | null => {
-      if (!t || typeof t !== "object") return null;
-      const r = t as Record<string, unknown>;
-      return typeof r.id === "string" && typeof r.label === "string"
-        ? { id: r.id, label: r.label }
-        : null;
-    })
+    .map((t) => docTabFromWorkspace(t))
     .filter((t): t is DocTab => t != null);
   if (tabs.length === 0) return null;
   const rawBodies =
@@ -239,13 +249,30 @@ function bodyJsonWithComments(
 }
 
 /** Prefer non-empty editor threads; fall back to the host ref (remount races). */
+function commentAuthorForSave(raw: string | undefined, account: string): string {
+  const name = raw?.trim() ?? "";
+  if (name && name !== "You") return name;
+  const fallback = account.trim();
+  if (fallback && fallback !== "You" && fallback !== "User") return fallback;
+  return name || "You";
+}
+
 function resolveCommentsForPersist(
   fromEditor: Comment[] | null | undefined,
   fromRef: Comment[],
+  accountAuthor = "",
 ): Comment[] {
-  if (fromEditor && fromEditor.length > 0) return fromEditor;
-  if (fromRef.length > 0) return fromRef;
-  return fromEditor ?? fromRef;
+  const chosen =
+    fromEditor && fromEditor.length > 0
+      ? fromEditor
+      : fromRef.length > 0
+        ? fromRef
+        : (fromEditor ?? fromRef);
+  return chosen.map((c) => {
+    const author = commentAuthorForSave(c.author, accountAuthor);
+    if (author === c.author) return c;
+    return { ...c, author };
+  });
 }
 
 function buildCloudWorkspacePayload(
@@ -280,6 +307,23 @@ function isMultiTabWorkspace(
   return (workspace?.tabs?.length ?? localTabCount) > 1;
 }
 
+function textBlocksFromEditor(editor: DocxEditorRef | null): OutlineBlock[] {
+  const view = editor?.getEditorRef()?.getView();
+  if (!view) return [];
+  const blocks: OutlineBlock[] = [];
+  view.state.doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    blocks.push({
+      pos,
+      nodeSize: node.nodeSize,
+      paraId: (node.attrs.paraId as string | null) ?? null,
+      styleId: (node.attrs.styleId as string | null) ?? null,
+    });
+    return false;
+  });
+  return blocks;
+}
+
 export type DocxEditorAppProps = {
   /** When set, enables Supabase load/autosave, telemetry, and single-tab workspace. */
   cloudDocumentId?: string;
@@ -289,7 +333,11 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const focusTitleOnMount = searchParams.get("focusTitle") === "1";
-  const { user } = useAuth();
+  const { user, profile, signOut } = useAuth();
+  const [shareOpen, setShareOpen] = useState(false);
+  const commentAuthorName = editorAuthorDisplayName(profile, user);
+  const commentAuthorRef = useRef(commentAuthorName);
+  commentAuthorRef.current = commentAuthorName;
   const { canView: canViewAiReport, loading: aiReportAccessLoading } =
     useAiReportAccess();
   const { canUse: canUseAiAgent, loading: aiAgentAccessLoading } =
@@ -396,7 +444,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   );
 
   /** Other sessions on this document (Realtime broadcast — coarse caret / presence). */
-  const [livePresencePeers, setLivePresencePeers] = useState<
+  const [, setLivePresencePeers] = useState<
     {
       src: string;
       uid: string;
@@ -830,6 +878,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const comments = resolveCommentsForPersist(
       ref.getComments(),
       currentCommentsRef.current,
+      commentAuthorRef.current,
     );
     currentCommentsRef.current = comments;
     setCloudComments(comments);
@@ -902,11 +951,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     } catch {
       /* local only */
     }
-    const tabs = remoteTabs?.length ? remoteTabs : tabsRef.current;
-    if (remoteTabs?.length) {
-      tabsRef.current = remoteTabs;
-      setTabs(remoteTabs);
-    }
+    const tabs = mergeTabSourceUrls(
+      remoteTabs?.length ? remoteTabs : tabsRef.current,
+      tabsRef.current,
+    );
+    tabsRef.current = tabs;
+    setTabs(tabs);
     const activeId = activeIdRef.current;
     const merged: Record<string, Json | null> = { ...remoteBodies };
     for (const t of tabs) {
@@ -977,6 +1027,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       const comments = resolveCommentsForPersist(
         ref.getComments(),
         currentCommentsRef.current,
+        commentAuthorRef.current,
       );
       const body = bodyJsonWithComments(
         (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
@@ -997,6 +1048,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       const comments = resolveCommentsForPersist(
         ref.getComments(),
         currentCommentsRef.current,
+        commentAuthorRef.current,
       );
       const body = bodyJsonWithComments(
         (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
@@ -1035,6 +1087,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const comments = resolveCommentsForPersist(
       editorRef.current?.getComments(),
       currentCommentsRef.current,
+      commentAuthorRef.current,
     );
     currentCommentsRef.current = comments;
     const body = (snapshotDocumentBodyJson(
@@ -1077,11 +1130,12 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       /* fall through with local only */
     }
 
-    const tabs = remoteTabs?.length ? remoteTabs : tabsRef.current;
-    if (remoteTabs?.length) {
-      tabsRef.current = remoteTabs;
-      setTabs(remoteTabs);
-    }
+    const tabs = mergeTabSourceUrls(
+      remoteTabs?.length ? remoteTabs : tabsRef.current,
+      tabsRef.current,
+    );
+    tabsRef.current = tabs;
+    setTabs(tabs);
 
     /** @type {Record<string, Json | null>} */
     const merged: Record<string, Json | null> = { ...remoteBodies };
@@ -1128,6 +1182,90 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     }, 500);
   }, [cloudDocumentId, user?.id, persistCloudWorkspace]);
 
+  // Extension already knows which form each section came from. Ask once so
+  // the link is there before the next form sync writes it into the document.
+  useEffect(() => {
+    if (!cloudDocumentId || !cloudHydrated) return;
+    let cancelled = false;
+    void requestFormSourcePages(cloudDocumentId).then((pages) => {
+      if (cancelled || pages.length === 0) return;
+      const merged = mergeTabSourceUrls(
+        tabsRef.current,
+        pages.map((page) => ({
+          id: page.tabId,
+          label: page.label,
+          sourceUrl: page.url,
+        })),
+      );
+      const changed = merged.some(
+        (tab, i) => tab.sourceUrl !== tabsRef.current[i]?.sourceUrl,
+      );
+      if (!changed) return;
+      tabsRef.current = merged;
+      setTabs(merged);
+      scheduleCloudWorkspaceSave();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudDocumentId, cloudHydrated, scheduleCloudWorkspaceSave]);
+
+  // Write "Form pulled from: {form}" as the first line of the open section,
+  // once we know which page that section came from.
+  useEffect(() => {
+    if (!cloudHydrated || trashedAt) return;
+    const tab = tabs.find((item) => item.id === activeId);
+    const url = tab?.sourceUrl;
+    if (!url) return;
+    const display = formSourceDisplay(tab.label, url);
+    let cancelled = false;
+    let attempt = 0;
+    const tryInsert = () => {
+      if (cancelled) return;
+      const view = editorRef.current?.getEditorRef()?.getView();
+      if (!view) {
+        if (attempt < 10) {
+          attempt += 1;
+          window.setTimeout(tryInsert, 200);
+        }
+        return;
+      }
+      const docText = view.state.doc.textContent ?? "";
+      if (!docText.trim() && attempt < 10) {
+        attempt += 1;
+        window.setTimeout(tryInsert, 200);
+        return;
+      }
+      const existing = (view.state.doc.firstChild?.textContent ?? "")
+        .trim()
+        .toLowerCase();
+      if (existing.startsWith(FORM_PULLED_FROM_PREFIX.toLowerCase())) return;
+      const schema = view.state.schema;
+      const paragraph = schema.nodes.paragraph;
+      const hyperlink = schema.marks.hyperlink;
+      if (!paragraph || !hyperlink) return;
+      const bold = schema.marks.bold;
+      const prefix = schema.text(
+        `${FORM_PULLED_FROM_PREFIX} `,
+        bold ? [bold.create()] : undefined,
+      );
+      const link = schema.text(display, [
+        hyperlink.create({ href: url, tooltip: url }),
+      ]);
+      try {
+        view.dispatch(
+          view.state.tr.insert(0, paragraph.create(null, [prefix, link])),
+        );
+      } catch {
+        /* editor not ready to take a paragraph yet */
+      }
+    };
+    tryInsert();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, cloudEditorMountKey, cloudHydrated, tabs, trashedAt]);
+
   const runDocumentBodySync = useCallback(async () => {
     if (!cloudDocumentId || !user?.id) return;
     const ref = editorRef.current;
@@ -1136,6 +1274,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     const comments = resolveCommentsForPersist(
       ref.getComments(),
       currentCommentsRef.current,
+      commentAuthorRef.current,
     );
     currentCommentsRef.current = comments;
     const body = bodyJsonWithComments(
@@ -1336,8 +1475,9 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         }
         tabBodyJsonsRef.current = nextBodies;
         setTabBodyJsons(nextBodies);
-        tabsRef.current = workspace.tabs;
-        setTabs(workspace.tabs);
+        const mergedTabs = mergeTabSourceUrls(workspace.tabs, tabsRef.current);
+        tabsRef.current = mergedTabs;
+        setTabs(mergedTabs);
 
         const activeRemote = workspace.tabBodies[tid] ?? null;
         // Only Live-replace the open editor when form-copilot synced THIS tab.
@@ -1959,8 +2099,15 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     if (!ref) return;
     const paraId = ref.getSelectionInfo()?.paraId ?? null;
     const items = outlineItemsRef.current;
+    if (!paraId) {
+      setOutlineActiveParaId(null);
+      return;
+    }
+    const heading = items.some((item) => item.paraId === paraId)
+      ? paraId
+      : headingParaIdForBlock(textBlocksFromEditor(ref), paraId);
     setOutlineActiveParaId(
-      paraId && items.some((o) => o.paraId === paraId) ? paraId : null,
+      heading && items.some((item) => item.paraId === heading) ? heading : null,
     );
   }, []);
 
@@ -2018,8 +2165,23 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
   }, [activeId, syncOutlineSelection]);
 
   const handleOutlineSelect = useCallback((paraId: string) => {
-    editorRef.current?.scrollToParaId(paraId);
-    editorRef.current?.focus();
+    setOutlineActiveParaId(paraId);
+    const editor = editorRef.current;
+    const paged = editor?.getEditorRef();
+    const blocks = textBlocksFromEditor(editor);
+    const range = sectionTextRange(blocks, paraId);
+    if (!paged || !range) {
+      editor?.scrollToParaId(paraId);
+      editor?.focus();
+      return;
+    }
+    const apply = () => {
+      editorRef.current?.getEditorRef()?.setSelection(range.from, range.to);
+      editorRef.current?.getEditorRef()?.focus();
+    };
+    apply();
+    editor?.scrollToPosition(range.from);
+    requestAnimationFrame(apply);
   }, []);
 
   const flushActiveTab = useCallback(async () => {
@@ -2050,6 +2212,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         const comments = resolveCommentsForPersist(
           editorRef.current?.getComments(),
           currentCommentsRef.current,
+          commentAuthorRef.current,
         );
         currentCommentsRef.current = comments;
         const body = bodyJsonWithComments(
@@ -2421,6 +2584,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
             const comments = resolveCommentsForPersist(
               ref.getComments(),
               currentCommentsRef.current,
+              commentAuthorRef.current,
             );
             return bodyJsonWithComments(
               (snapshotDocumentBodyJson(ref.getDocument() ?? null) ??
@@ -2566,52 +2730,6 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
     <div className="docs-shell">
       <div className="docs-body docs-body--docx">
         <div className="docx-workspace docx-workspace--integrated">
-          <div className="docx-app-toolbar docx-app-toolbar--full">
-            {cloudDocumentId && !aiReportAccessLoading && canViewAiReport ? (
-              <Link
-                to={`/document/${cloudDocumentId}/report`}
-                className="docx-toolbar-link"
-              >
-                AI report
-              </Link>
-            ) : null}
-            {cloudMode && cloudDocumentId && !trashedAt ? (
-              <button
-                type="button"
-                className="docx-toolbar-link docx-toolbar-link--btn"
-                onClick={showVersionHistory}
-              >
-                Version history
-              </button>
-            ) : null}
-            {cloudMode && livePresencePeers.length > 0 ? (
-              <span
-                className="docx-live-presence"
-                title={livePresencePeers
-                  .map(
-                    (p) =>
-                      `Other editor${p.paraId ? ` · ¶${p.paraId.slice(0, 8)}…` : ""}`,
-                  )
-                  .join("\n")}
-              >
-                {livePresencePeers.map((p) => (
-                  <span
-                    key={p.src}
-                    className="docx-live-presence__dot"
-                    style={{ background: p.color }}
-                    aria-hidden
-                  />
-                ))}
-                <span className="docx-live-presence__label">Live</span>
-              </span>
-            ) : null}
-            {cloudMode && saveStatusLabel ? (
-              <span className="docx-save-status" aria-live="polite">
-                {saveStatusLabel}
-              </span>
-            ) : null}
-          </div>
-
           <div className="docx-editor-body">
             <div className="docx-editor-column">
               {trashedAt && cloudDocumentId ? (
@@ -2652,13 +2770,46 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                   {...(hasBuffer
                     ? { documentBuffer: tabBuffers[activeId] }
                     : { document: cloudSeedDocument ?? emptySeed })}
-                  author="You"
+                  author={commentAuthorName}
+                  renderTitleBarRight={() => (
+                    <DocumentEditorChrome
+                      saveLabel={cloudMode ? saveStatusLabel : ""}
+                      showHistory={Boolean(
+                        cloudMode && cloudDocumentId && !trashedAt,
+                      )}
+                      onHistory={showVersionHistory}
+                      showAgent={Boolean(
+                        user &&
+                          cloudDocumentId &&
+                          !trashedAt &&
+                          (canUseAiAgent || canUseAiAutofill) &&
+                          !aiAgentAccessLoading &&
+                          !aiAutofillAccessLoading,
+                      )}
+                      agentOpen={agentPanelOpen}
+                      onAgent={() => setAgentPanelOpen(!agentPanelOpen)}
+                      reportTo={
+                        cloudDocumentId &&
+                        !aiReportAccessLoading &&
+                        canViewAiReport
+                          ? `/document/${cloudDocumentId}/report`
+                          : null
+                      }
+                      showShare={Boolean(
+                        user && cloudDocumentId && !trashedAt,
+                      )}
+                      onShare={() => setShareOpen(true)}
+                      profileName={commentAuthorName}
+                      profileEmail={profile?.email ?? user?.email ?? null}
+                      onSignOut={() => void signOut()}
+                    />
+                  )}
                   renderLogo={() => (
                     <Link
                       to="/dashboard"
                       className="docx-title-logo-link"
-                      aria-label="Documents"
-                      title="Documents"
+                      aria-label="Padder documents"
+                      title="Padder"
                     >
                       <img src="/logo.png" alt="" aria-hidden />
                     </Link>
@@ -2702,6 +2853,7 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
                       ? {
                           open: agentPanelOpen,
                           onOpenChange: setAgentPanelOpen,
+                          showToolbarButton: false,
                           title: "Assistant",
                           defaultWidth: 380,
                           minWidth: 300,
@@ -2826,6 +2978,14 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
         enabled={Boolean(canUseAiAgent && !trashedAt)}
         onAdd={handleAddSelectionToAgent}
       />
+      {user && cloudDocumentId ? (
+        <DocumentShareDialog
+          documentId={cloudDocumentId}
+          currentUserId={user.id}
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+        />
+      ) : null}
       <AiQuotaExhaustedModal
         open={quotaModalFeature !== null}
         feature={quotaModalFeature ?? "agent"}

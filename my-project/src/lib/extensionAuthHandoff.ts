@@ -22,6 +22,7 @@ type SessionHandoff = {
   refreshToken?: string | null
   expiresAt?: number | null
   email?: string | null
+  displayName?: string | null
   userId?: string | null
   featurePermissions?: FeaturePermissions | null
 }
@@ -43,6 +44,7 @@ export function pushSessionToExtension(session: SessionHandoff | null): void {
     refreshToken: session.refreshToken ?? null,
     expiresAt: session.expiresAt ?? null,
     email: session.email ?? null,
+    displayName: session.displayName ?? null,
     userId: session.userId ?? null,
     featurePermissions: session.featurePermissions ?? null,
     supabaseUrl,

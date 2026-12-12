@@ -178,6 +178,27 @@ function onPageQuery(ev) {
   }
 
   if (!isDocumentEditorPage()) return
+
+  if (data.type === 'jocument-form-sources:request' && typeof data.id === 'string') {
+    const requestId = data.id
+    const documentId = typeof data.documentId === 'string' ? data.documentId : ''
+    chrome.runtime.sendMessage(
+      { type: 'LIST_FORM_SOURCE_PAGES', documentId },
+      (resp) => {
+        void chrome.runtime.lastError
+        window.postMessage(
+          {
+            type: 'jocument-form-sources:response',
+            id: requestId,
+            pages: Array.isArray(resp?.pages) ? resp.pages : [],
+          },
+          location.origin,
+        )
+      },
+    )
+    return
+  }
+
   if (data.type !== REQUEST || typeof data.id !== 'string') return
   handleQuery(data)
 }

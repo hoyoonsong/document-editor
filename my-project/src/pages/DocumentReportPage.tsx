@@ -442,7 +442,7 @@ export function DocumentReportPage() {
                     <span className="report-legend__paste">
                       Highlighted red
                     </span>{" "}
-                    marks external pasted text — hover for the site name, click
+                    marks external pasted text — hover for the source site, click
                     to open the source page. Unhighlighted text was typed or
                     copied within the document.
                   </p>

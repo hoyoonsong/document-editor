@@ -755,7 +755,7 @@ export function FormAgentSidebar({
           <p className="joc-agent-sidebar__empty">Loading…</p>
         ) : !signedIn ? (
           <div className="joc-agent-sidebar__empty">
-            <p>Sign in to use the same Jocument agent beside this field.</p>
+            <p>Sign in to use the same Padder agent beside this field.</p>
             <button type="button" className="joc-btn primary joc-btn-sm" onClick={onRequestSignIn}>
               Sign in
             </button>
@@ -764,7 +764,7 @@ export function FormAgentSidebar({
           <div className="joc-agent-sidebar__empty">
             <p>
               AI agent is disabled for your account. Ask your admin to enable it in
-              Jocument.
+              Padder.
             </p>
           </div>
         ) : displayMessages.length === 0 ? (

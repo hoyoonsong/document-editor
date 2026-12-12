@@ -33,7 +33,14 @@ export function LoginPage() {
     <div className="login-page">
       <header className="lander-topbar">
         <Link to="/" className="lander-brand">
-          <span className="lander-brand__text">Jocument</span>
+          <img
+            src="/logo.png"
+            alt=""
+            width={36}
+            height={36}
+            className="lander-brand__logo"
+          />
+          <span className="lander-brand__text">Padder</span>
         </Link>
       </header>
       <main className="login-main">

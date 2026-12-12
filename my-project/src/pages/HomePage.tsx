@@ -176,10 +176,10 @@ export function HomePage() {
         <Link
           to="/"
           className="home-brand"
-          aria-label="Jocument home"
+          aria-label="Padder home"
         >
           <img src="/logo.png" alt="" className="home-brand__logo" />
-          <span>Jocument</span>
+          <span>Padder</span>
         </Link>
         <nav className="home-nav__links" aria-label="Homepage navigation">
           <a href="#features">Features</a>
@@ -202,7 +202,7 @@ export function HomePage() {
           <p className="home-eyebrow">Think Google Docs, but better</p>
           <h1>AI + writing done right.</h1>
           <p className="home-hero__sub">
-            Programmers have Cursor. Writers have Jocument.
+            Programmers have Cursor. Writers have Padder.
           </p>
           <div className="home-hero__actions">
             <Link to={ctaHref} className="home-btn home-btn--primary">
@@ -437,7 +437,7 @@ export function HomePage() {
         <div>
           <Link to="/" className="home-footer__brand">
             <img src="/logo.png" alt="" />
-            <span>Jocument</span>
+            <span>Padder</span>
           </Link>
           <p>
             Cursor for writing: an AI document editor for students, teachers,

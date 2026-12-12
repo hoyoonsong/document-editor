@@ -195,54 +195,10 @@ export function sourceFromFlaggedPayload(payload: unknown): string | null {
   return typeof raw === 'string' && isSafeHttpUrl(raw) ? normalizeUrl(raw) : null
 }
 
-const SITE_LABELS: Record<string, string> = {
-  'chatgpt.com': 'ChatGPT',
-  'chat.openai.com': 'ChatGPT',
-  'openai.com': 'OpenAI',
-  'claude.ai': 'Claude',
-  'anthropic.com': 'Anthropic',
-  'gemini.google.com': 'Gemini',
-  'google.com': 'Google',
-  'docs.google.com': 'Google Docs',
-  'wikipedia.org': 'Wikipedia',
-  'nytimes.com': 'New York Times',
-  'wsj.com': 'Wall Street Journal',
-  'bbc.com': 'BBC',
-  'bbc.co.uk': 'BBC',
-  'reddit.com': 'Reddit',
-  'twitter.com': 'X',
-  'x.com': 'X',
-  'facebook.com': 'Facebook',
-  'instagram.com': 'Instagram',
-  'linkedin.com': 'LinkedIn',
-  'youtube.com': 'YouTube',
-  'stanford.edu': 'Stanford',
-  'stanfordspeakersbureau.com': 'Stanford Speakers Bureau',
-  'www.stanfordspeakersbureau.com': 'Stanford Speakers Bureau',
-  'harvard.edu': 'Harvard',
-  'mit.edu': 'MIT',
-  'medium.com': 'Medium',
-  'substack.com': 'Substack',
-  'notion.so': 'Notion',
-  'github.com': 'GitHub',
-  'stackoverflow.com': 'Stack Overflow',
-}
-
+/** Host shown in the AI report: docs.google.com, not "Google Docs". */
 export function friendlySiteLabel(url: string): string {
   try {
-    const host = new URL(url).hostname.replace(/^www\./i, '').toLowerCase()
-    if (SITE_LABELS[host]) return SITE_LABELS[host]
-
-    const parts = host.split('.')
-    if (parts.length >= 2) {
-      const base = parts.slice(-2).join('.')
-      if (SITE_LABELS[base]) return SITE_LABELS[base]
-      const stem = parts[parts.length - 2]
-      if (stem && stem.length > 2) {
-        return stem.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-      }
-    }
-    return host
+    return new URL(url).hostname.replace(/^www\./i, '').toLowerCase()
   } catch {
     return 'External site'
   }

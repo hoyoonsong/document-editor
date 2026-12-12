@@ -5,6 +5,7 @@
  */
 import type { Editor } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
+import { blocksToPlainText } from '../lib/formDocBody'
 import { ensureParaIds } from './formTrackedChanges'
 
 export type FormToolResult = { data?: unknown; error?: string }
@@ -283,18 +284,23 @@ export function countPendingChanges(editor: Editor | null): number {
 
 /** Plain text as if all suggestions were accepted (for Done → host field). */
 export function plainTextAcceptingChanges(editor: Editor): string {
-  const lines: string[] = []
+  const blocks: string[] = []
   editor.state.doc.forEach((node) => {
-    if (node.type.name !== 'paragraph') return
+    if (!node.isTextblock) return
     let line = ''
     node.descendants((child) => {
+      if (child.type.name === 'hardBreak') {
+        line += '\n'
+        return
+      }
       if (!child.isText || !child.text) return
       if (child.marks.some((m) => m.type.name === 'deletion')) return
       line += child.text
     })
-    lines.push(line)
+    // A trailing hard break is the paragraph boundary, not another blank line.
+    blocks.push(line.replace(/\n+$/g, ''))
   })
-  return lines.join('\n')
+  return blocksToPlainText(blocks)
 }
 
 export function executeFormAgentTool(

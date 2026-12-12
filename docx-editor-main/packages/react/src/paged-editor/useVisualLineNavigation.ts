@@ -17,8 +17,70 @@ import type { EditorView } from 'prosemirror-view';
 import { findBodyPmSpans } from '@eigenpal/docx-core/layout-bridge';
 import { findVerticalScrollParent } from './findVerticalScrollParent';
 
-/** Only match lines inside page body content, skipping header/footer lines. */
-const CONTENT_LINE_SELECTOR = '.layout-page-content .layout-line';
+/** Body lines only. Marker rows are not a place the caret can sit. */
+const CONTENT_LINE_SELECTOR = '.layout-page-content .layout-line:not(.layout-list-marker-line)';
+
+function linePmRanges(lineEl: HTMLElement): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  lineEl.querySelectorAll<HTMLElement>('[data-pm-start][data-pm-end]').forEach((el) => {
+    if (el.classList.contains('layout-empty-run') || el.classList.contains('layout-run-image')) return;
+    const start = Number(el.dataset.pmStart);
+    const end = Number(el.dataset.pmEnd);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) ranges.push({ start, end });
+  });
+  return ranges;
+}
+
+/**
+ * Caret position on a line that has no glyphs.
+ * A blank line after a hard break takes the position after that break.
+ * A blank paragraph takes the position inside the paragraph.
+ */
+function caretOnBlankLine(lineEl: HTMLElement): number | null {
+  const paragraph = lineEl.closest('.layout-paragraph') as HTMLElement | null;
+  if (!paragraph?.dataset.pmStart) return null;
+  const pStart = Number(paragraph.dataset.pmStart);
+  const pEnd = Number(paragraph.dataset.pmEnd);
+  let prev: Element | null = lineEl.previousElementSibling;
+  while (prev) {
+    if (
+      prev.classList.contains('layout-line') &&
+      !prev.classList.contains('layout-list-marker-line')
+    ) {
+      let end: number | null = null;
+      prev.querySelectorAll<HTMLElement>('[data-pm-end]').forEach((node) => {
+        const n = Number(node.dataset.pmEnd);
+        if (Number.isFinite(n)) end = end === null ? n : Math.max(end, n);
+      });
+      if (end !== null && end > pStart && (!Number.isFinite(pEnd) || end < pEnd)) return end;
+      break;
+    }
+    prev = prev.previousElementSibling;
+  }
+  if (Number.isFinite(pEnd) && pEnd > pStart + 1) return pStart + 1;
+  return Number.isFinite(pStart) ? pStart + 1 : null;
+}
+
+/**
+ * Which visual line a caret position belongs to.
+ * Ranges are half-open, so the position after a line break is the next line
+ * and one ArrowUp/ArrowDown crosses that break.
+ */
+function indexOfLineAtPos(lines: HTMLElement[], pos: number): number {
+  let endedAt = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const ranges = linePmRanges(lines[i]);
+    if (ranges.length === 0) {
+      if (caretOnBlankLine(lines[i]) === pos) return i;
+      continue;
+    }
+    for (const range of ranges) {
+      if (pos >= range.start && pos < range.end) return i;
+      if (pos === range.end) endedAt = i;
+    }
+  }
+  return endedAt;
+}
 
 export interface VisualLineNavigationOptions {
   pagesContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -54,6 +116,7 @@ export function useVisualLineNavigation({ pagesContainerRef }: VisualLineNavigat
       if (!pagesContainerRef.current) return null;
 
       const spans = findBodyPmSpans(pagesContainerRef.current);
+      let endX: number | null = null;
       for (const spanEl of spans) {
         const pmStart = Number(spanEl.dataset.pmStart);
         const pmEnd = Number(spanEl.dataset.pmEnd);
@@ -62,20 +125,43 @@ export function useVisualLineNavigation({ pagesContainerRef }: VisualLineNavigat
           if (pmPos >= pmStart && pmPos < pmEnd) {
             return spanEl.getBoundingClientRect().left;
           }
+          if (pmPos === pmEnd) endX = spanEl.getBoundingClientRect().right;
           continue;
         }
 
-        if (pmPos >= pmStart && pmPos <= pmEnd && spanEl.firstChild?.nodeType === Node.TEXT_NODE) {
-          const textNode = spanEl.firstChild as Text;
+        const textNode =
+          spanEl.firstChild?.nodeType === Node.TEXT_NODE
+            ? (spanEl.firstChild as Text)
+            : spanEl.firstChild?.nodeType === Node.ELEMENT_NODE &&
+                (spanEl.firstChild as HTMLElement).tagName === 'A' &&
+                spanEl.firstChild.firstChild?.nodeType === Node.TEXT_NODE
+              ? (spanEl.firstChild.firstChild as Text)
+              : null;
+        if (!textNode) continue;
+        const ownerDoc = spanEl.ownerDocument;
+        if (!ownerDoc || textNode.length === 0) continue;
+
+        if (pmPos >= pmStart && pmPos < pmEnd) {
           const charIndex = Math.min(pmPos - pmStart, textNode.length);
-          const ownerDoc = spanEl.ownerDocument;
-          if (!ownerDoc) continue;
           const range = ownerDoc.createRange();
           range.setStart(textNode, charIndex);
           range.setEnd(textNode, charIndex);
-          return range.getBoundingClientRect().left;
+          const rect = range.getBoundingClientRect();
+          if (rect.width > 0 || rect.left > 0) return rect.left;
+        }
+
+        if (pmPos === pmEnd) {
+          // A collapsed range at the end of the text is often a 0×0 box at
+          // the origin. Measure the last glyph instead of sticking the
+          // column to the left edge of the page.
+          const range = ownerDoc.createRange();
+          range.setStart(textNode, textNode.length - 1);
+          range.setEnd(textNode, textNode.length);
+          const rect = range.getBoundingClientRect();
+          if (rect.width > 0) endX = rect.right;
         }
       }
+      if (endX !== null) return endX;
 
       // Check empty paragraphs
       const emptyRuns = pagesContainerRef.current.querySelectorAll('.layout-empty-run');
@@ -101,39 +187,11 @@ export function useVisualLineNavigation({ pagesContainerRef }: VisualLineNavigat
     (pmPos: number): HTMLElement | null => {
       if (!pagesContainerRef.current) return null;
 
-      const allLines = pagesContainerRef.current.querySelectorAll(CONTENT_LINE_SELECTOR);
-
-      // First pass: check span ranges (most precise)
-      for (const line of Array.from(allLines)) {
-        const lineEl = line as HTMLElement;
-        const spans = lineEl.querySelectorAll('span[data-pm-start][data-pm-end]');
-        for (const span of Array.from(spans)) {
-          const s = span as HTMLElement;
-          const start = Number(s.dataset.pmStart);
-          const end = Number(s.dataset.pmEnd);
-          if (pmPos >= start && pmPos <= end) {
-            return lineEl;
-          }
-        }
-      }
-
-      // Second pass: check paragraph ranges (handles boundary positions
-      // and empty paragraphs where no spans have pm data)
-      for (const line of Array.from(allLines)) {
-        const lineEl = line as HTMLElement;
-        const paragraph = lineEl.closest('.layout-paragraph') as HTMLElement;
-        if (!paragraph) continue;
-        const pStart = Number(paragraph.dataset.pmStart);
-        const pEnd = Number(paragraph.dataset.pmEnd);
-        if (pmPos >= pStart && pmPos <= pEnd) {
-          const firstLineOfParagraph = paragraph.querySelector('.layout-line');
-          if (firstLineOfParagraph === lineEl) {
-            return lineEl;
-          }
-        }
-      }
-
-      return null;
+      const allLines = Array.from(
+        pagesContainerRef.current.querySelectorAll<HTMLElement>(CONTENT_LINE_SELECTOR)
+      );
+      const index = indexOfLineAtPos(allLines, pmPos);
+      return index >= 0 ? allLines[index] : null;
     },
     [pagesContainerRef]
   );
@@ -146,12 +204,7 @@ export function useVisualLineNavigation({ pagesContainerRef }: VisualLineNavigat
       const spans = lineEl.querySelectorAll('span[data-pm-start][data-pm-end]');
 
       if (spans.length === 0) {
-        // Empty line - return paragraph content start
-        const paragraph = lineEl.closest('.layout-paragraph') as HTMLElement;
-        if (paragraph?.dataset.pmStart) {
-          return Number(paragraph.dataset.pmStart) + 1;
-        }
-        return null;
+        return caretOnBlankLine(lineEl);
       }
 
       // Check each span for the target X
@@ -176,6 +229,16 @@ export function useVisualLineNavigation({ pagesContainerRef }: VisualLineNavigat
           const text = textNode as Text;
           const ownerDoc = spanEl.ownerDocument;
           if (!ownerDoc) return pmStart;
+
+          // The blank area after the last glyph is the end of the line. A
+          // collapsed range there is often a 0×0 box, so don't search for it.
+          if (text.length > 0) {
+            const last = ownerDoc.createRange();
+            last.setStart(text, text.length - 1);
+            last.setEnd(text, text.length);
+            const lastRect = last.getBoundingClientRect();
+            if (lastRect.width > 0 && clientX >= lastRect.right - 0.5) return pmEnd;
+          }
 
           // Binary search for the character at clientX
           let lo = 0;
@@ -259,49 +322,59 @@ export function useVisualLineNavigation({ pagesContainerRef }: VisualLineNavigat
       if (!pagesContainerRef.current) return false;
 
       const allLines = Array.from(
-        pagesContainerRef.current.querySelectorAll(CONTENT_LINE_SELECTOR)
+        pagesContainerRef.current.querySelectorAll<HTMLElement>(CONTENT_LINE_SELECTOR)
       );
       if (allLines.length === 0) return false;
 
-      const { from, anchor } = view.state.selection;
+      // Move the head. `from` is the top of the selection, so using it made
+      // Shift+Down jump back to the start and sweep the whole document.
+      const { head, anchor } = view.state.selection;
+      const headLine = indexOfLineAtPos(allLines, head);
 
-      // Set sticky X from current caret position if not already set
-      if (stickyXRef.current === null) {
-        const clientX = getCaretClientX(from);
-        if (clientX === null) return false;
+      // A stored line index from an earlier arrow press is only valid while
+      // the caret is still on that line. A click somewhere else must not
+      // keep walking from the old line.
+      const continuing =
+        headLine >= 0 && lastVisualLineIndexRef.current === headLine && stickyXRef.current !== null;
+      if (!continuing) {
+        const clientX = getCaretClientX(head);
+        if (clientX === null || headLine < 0) {
+          stickyXRef.current = null;
+          lastVisualLineIndexRef.current = -1;
+          return false;
+        }
         stickyXRef.current = clientX;
+        lastVisualLineIndexRef.current = headLine;
       }
 
-      // Find current line index - use tracked index if available
-      let currentIndex: number;
-      if (lastVisualLineIndexRef.current >= 0 && lastVisualLineIndexRef.current < allLines.length) {
-        currentIndex = lastVisualLineIndexRef.current;
-      } else {
-        const currentLine = findLineElementAtPosition(from);
-        if (!currentLine) return false;
-        currentIndex = allLines.indexOf(currentLine);
-        if (currentIndex === -1) return false;
+      const currentIndex = lastVisualLineIndexRef.current;
+      const direction = event.key === 'ArrowUp' ? -1 : 1;
+      const stickyX = stickyXRef.current;
+      if (stickyX === null) return false;
+
+      // Skip a line when landing on it would not move the caret. A break
+      // that shares its position with the line above used to eat a keypress.
+      let landedPos: number | null = null;
+      let landedIndex = -1;
+      for (let target = currentIndex + direction; target >= 0 && target < allLines.length; target += direction) {
+        const pos = findPositionOnLineAtClientX(allLines[target], stickyX);
+        if (pos === null || pos === head) continue;
+        const resolved = indexOfLineAtPos(allLines, pos);
+        if (resolved < 0 || resolved === currentIndex) continue;
+        landedPos = pos;
+        landedIndex = resolved;
+        break;
+      }
+      if (landedPos === null) {
+        // Already on the first or last line. Swallow the key so the default
+        // keymap doesn't take an extra jump and sweep the selection.
+        return true;
       }
 
-      // Find target line
-      const targetIndex = event.key === 'ArrowUp' ? currentIndex - 1 : currentIndex + 1;
-      if (targetIndex < 0 || targetIndex >= allLines.length) {
-        lastVisualLineIndexRef.current = -1;
-        return false;
-      }
+      lastVisualLineIndexRef.current = landedIndex;
 
-      const targetLine = allLines[targetIndex] as HTMLElement;
-
-      // Find PM position on target line at sticky X
-      const newPos = findPositionOnLineAtClientX(targetLine, stickyXRef.current);
-      if (newPos === null) return false;
-
-      // Track which line we navigated to
-      lastVisualLineIndexRef.current = targetIndex;
-
-      // Set selection
       const { state, dispatch } = view;
-      const clampedPos = Math.max(0, Math.min(newPos, state.doc.content.size));
+      const clampedPos = Math.max(1, Math.min(landedPos, state.doc.content.size - 1));
 
       try {
         const sel = event.shiftKey
@@ -311,17 +384,17 @@ export function useVisualLineNavigation({ pagesContainerRef }: VisualLineNavigat
       } catch {
         const $newPos = state.doc.resolve(clampedPos);
         const sel = event.shiftKey
-          ? TextSelection.between(state.doc.resolve(anchor), $newPos)
-          : TextSelection.near($newPos);
+          ? TextSelection.between(state.doc.resolve(anchor), $newPos, direction)
+          : TextSelection.near($newPos, direction);
         dispatch(state.tr.setSelection(sel));
       }
 
       // Scroll the target line into view so the cursor stays visible across pages
-      scrollIntoViewIfNeeded(targetLine);
+      scrollIntoViewIfNeeded(allLines[landedIndex]);
 
       return true;
     },
-    [pagesContainerRef, getCaretClientX, findLineElementAtPosition, findPositionOnLineAtClientX]
+    [pagesContainerRef, getCaretClientX, findPositionOnLineAtClientX]
   );
 
   return {

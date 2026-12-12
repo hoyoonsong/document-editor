@@ -4,6 +4,8 @@
  * Signals the isolated script via a DOM CustomEvent.
  */
 ;(function () {
+  if (window.__jocumentCopyMainListener) return
+  window.__jocumentCopyMainListener = true
   if (/\/document\/[0-9a-f-]{8,}/i.test(location.pathname)) return
 
   const EVENT = 'doc-editor-ps-record'

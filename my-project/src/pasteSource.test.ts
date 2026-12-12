@@ -42,14 +42,17 @@ describe('extractPasteSourceFromClipboardHtml', () => {
 })
 
 describe('friendlySiteLabel', () => {
-  it('maps known domains', () => {
-    expect(friendlySiteLabel('https://www.nytimes.com/article')).toBe(
-      'New York Times',
-    )
-    expect(friendlySiteLabel('https://chat.openai.com/c/abc')).toBe('ChatGPT')
-  })
-
-  it('title-cases unknown domains', () => {
-    expect(friendlySiteLabel('https://www.example.org/page')).toBe('Example')
+  it('uses the host, dropping www and the path', () => {
+    expect(friendlySiteLabel('https://www.nytimes.com/article')).toBe('nytimes.com')
+    expect(friendlySiteLabel('https://chatgpt.com/c/abc')).toBe('chatgpt.com')
+    expect(friendlySiteLabel('https://chat.openai.com/c/abc')).toBe('chat.openai.com')
+    expect(
+      friendlySiteLabel('https://docs.google.com/forms/d/e/abc/viewform'),
+    ).toBe('docs.google.com')
+    expect(
+      friendlySiteLabel(
+        'https://outlook.cloud.microsoft/mail/inbox/id/AAQkAGRk',
+      ),
+    ).toBe('outlook.cloud.microsoft')
   })
 })
