@@ -162,6 +162,112 @@
         font-size: 12px;
         color: #555;
       }
+      .track-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: #fff;
+        border: 1px solid #e6e7eb;
+        border-radius: 14px;
+        padding: 10px 12px;
+        margin: 0 0 10px;
+      }
+      .track-row span {
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.3;
+      }
+      .switch {
+        position: relative;
+        width: 42px;
+        height: 26px;
+        flex: none;
+      }
+      .switch input {
+        opacity: 0;
+        width: 0;
+        height: 0;
+      }
+      .switch i {
+        position: absolute;
+        inset: 0;
+        background: #d1d5db;
+        border-radius: 999px;
+        transition: background 0.15s ease;
+      }
+      .switch i::after {
+        content: '';
+        position: absolute;
+        width: 22px;
+        height: 22px;
+        left: 2px;
+        top: 2px;
+        background: #fff;
+        border-radius: 50%;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+        transition: transform 0.15s ease;
+      }
+      .switch input:checked + i {
+        background: #34c759;
+      }
+      .switch input:checked + i::after {
+        transform: translateX(16px);
+      }
+      .from-neopply {
+        color: #1a7f37;
+        font-weight: 600;
+      }
+      .history-scroll {
+        max-height: 220px;
+        overflow-y: auto;
+        border: 1px solid #e6e7eb;
+        border-radius: 12px;
+        background: #fff;
+        padding: 4px 8px 8px;
+        margin-bottom: 8px;
+      }
+      .history-day {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 8px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #6b7280;
+      }
+      .history-day button,
+      .history-item button {
+        width: auto;
+        margin: 0;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .history-item {
+        display: grid;
+        grid-template-columns: 64px 1fr auto;
+        gap: 6px;
+        align-items: start;
+        padding: 6px 0;
+        border-top: 1px solid #f0f1f4;
+      }
+      .history-time {
+        color: #6b7280;
+        font-size: 11px;
+        padding-top: 1px;
+      }
+      .history-item .host {
+        font-size: 12px;
+      }
+      .history-item .url {
+        word-break: break-word;
+      }
+      #list {
+        max-height: 110px;
+        overflow-y: auto;
+      }
     </style>
   </head>
   <body>
@@ -195,6 +301,22 @@
 
   
     <p id="copilotStatus" class="status"></p>
+
+    <h2>Saved details</h2>
+    <label class="track-row">
+      <span>Track answers across forms and reuse later</span>
+      <span class="switch">
+        <input type="checkbox" id="trackAnswersToggle" checked />
+        <i></i>
+      </span>
+    </label>
+    <p class="hint">Saved answers, newest first. Open Neopply while signed in to bring in your profile and past responses.</p>
+    <button type="button" class="primary" id="autofillBtn">Autofill with Padder</button>
+    <button type="button" id="clearAutofillBtn">Clear Padder autofill</button>
+    <p id="autofillStatus" class="status"></p>
+    <p id="neopplySyncStatus" class="status"></p>
+    <div id="profileList" class="history-scroll"></div>
+    <button type="button" id="clearProfileBtn">Clear saved details</button>
 
     <h2>Paste source</h2>
     <p class="hint">Copy on any site, then paste in a Padder document.</p>

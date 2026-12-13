@@ -198,6 +198,206 @@ async function render() {
   }
 }
 
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function historyTime(ts) {
+  const date = new Date(Number(ts) || 0)
+  if (!Number(ts)) return '—'
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+}
+
+function historyDayLabel(ts) {
+  if (!Number(ts)) return 'Earlier'
+  const date = new Date(Number(ts))
+  const today = new Date()
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+  const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+  if (dayStart === start) return 'Today'
+  if (dayStart === start - 86400000) return 'Yesterday'
+  return date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
+}
+
+function historyDayBounds(ts) {
+  if (!Number(ts)) return { from: 0, to: 1 }
+  const date = new Date(Number(ts))
+  const from = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+  const to = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime()
+  return { from, to }
+}
+
+function historyItems(profile) {
+  const slots = profile?.slots && typeof profile.slots === 'object' ? profile.slots : {}
+  const answers = Array.isArray(profile?.answers) ? profile.answers : []
+  const items = []
+  for (const [key, row] of Object.entries(slots)) {
+    if (!row || typeof row.value !== 'string' || !row.value.trim() || row.derived) continue
+    items.push({
+      slotKey: key,
+      answerId: '',
+      label: row.label || key,
+      value: row.value,
+      source: row.source,
+      updatedAt: Number(row.updatedAt) || 0,
+    })
+  }
+  for (const row of answers) {
+    const value = row?.value || row?.answer
+    if (!row || !value) continue
+    if (
+      row.slot &&
+      slots[row.slot] &&
+      !slots[row.slot].derived &&
+      slots[row.slot].value === value
+    ) {
+      continue
+    }
+    items.push({
+      slotKey: '',
+      answerId: row.id || '',
+      label: row.question || row.label || 'Question',
+      value,
+      source: row.source,
+      updatedAt: Number(row.updatedAt) || 0,
+    })
+  }
+  items.sort((a, b) => b.updatedAt - a.updatedAt)
+  return items
+}
+
+async function renderProfile() {
+  const list = document.getElementById('profileList')
+  const toggle = document.getElementById('trackAnswersToggle')
+  const syncStatus = document.getElementById('neopplySyncStatus')
+  if (!list) return
+  const scrollTop = list.scrollTop
+  const resp = await chrome.runtime.sendMessage({ type: 'GET_APPLICANT_PROFILE' })
+  const trackingOn = resp?.trackingEnabled !== false
+  if (toggle) toggle.checked = trackingOn
+  const sync = resp?.neopplySync
+  if (syncStatus) {
+    if (sync?.ok && sync.imported > 0) {
+      syncStatus.textContent = 'Neopply profile and past answers are included.'
+    } else if (sync?.missing) {
+      syncStatus.textContent = 'Open Neopply in a tab while signed in to import past answers.'
+    } else {
+      syncStatus.textContent = ''
+    }
+  }
+  if (!trackingOn) {
+    list.innerHTML = '<div class="empty">Tracking is off. Turn it on to log answers for later.</div>'
+    return
+  }
+  const items = historyItems(resp?.profile)
+  if (items.length === 0) {
+    list.innerHTML = '<div class="empty">Nothing saved yet.</div>'
+    return
+  }
+  const parts = []
+  let currentDay = ''
+  for (const item of items) {
+    const day = historyDayLabel(item.updatedAt)
+    if (day !== currentDay) {
+      currentDay = day
+      const bounds = historyDayBounds(item.updatedAt)
+      parts.push(
+        `<div class="history-day"><span>${escapeHtml(day)}</span><button type="button" data-clear-from="${bounds.from}" data-clear-to="${bounds.to}">Clear day</button></div>`,
+      )
+    }
+    const short = String(item.value || '').replace(/\s+/g, ' ').trim()
+    const shown = short.length > 72 ? `${short.slice(0, 72)}…` : short
+    const from =
+      item.source === 'neopply'
+        ? ' <span class="from-neopply">Neopply</span>'
+        : item.source === 'doc'
+          ? ' · Saved doc'
+          : ''
+    parts.push(
+      `<div class="history-item"><div class="history-time">${escapeHtml(historyTime(item.updatedAt))}</div><div><div class="host">${escapeHtml(item.label)}${from}</div><div class="url">${escapeHtml(shown)}</div></div><button type="button" data-forget-answer="${escapeHtml(item.answerId)}" data-forget-slot="${escapeHtml(item.slotKey)}">Clear</button></div>`,
+    )
+  }
+  list.innerHTML = parts.join('')
+  list.scrollTop = scrollTop
+}
+
+document.getElementById('trackAnswersToggle')?.addEventListener('change', async (event) => {
+  const enabled = Boolean(event.target?.checked)
+  await chrome.runtime.sendMessage({ type: 'SET_ANSWER_TRACKING', enabled })
+  await renderProfile()
+})
+
+document.getElementById('autofillBtn')?.addEventListener('click', async () => {
+  const status = document.getElementById('autofillStatus')
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  if (!tab?.id || !tab.url?.startsWith('http')) {
+    if (status) status.textContent = 'Open the form tab first.'
+    return
+  }
+  try {
+    const resp = await chrome.tabs.sendMessage(tab.id, { type: 'AUTOFILL_WITH_PADDER' })
+    if (status) {
+      status.textContent =
+        resp?.filled > 0
+          ? `Filled ${resp.filled} on this form.`
+          : 'Nothing saved matches the blank questions.'
+    }
+  } catch {
+    if (status) status.textContent = 'Refresh the form tab, then try again.'
+  }
+})
+
+document.getElementById('clearAutofillBtn')?.addEventListener('click', async () => {
+  const status = document.getElementById('autofillStatus')
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  if (!tab?.id || !tab.url?.startsWith('http')) {
+    if (status) status.textContent = 'Open the form tab first.'
+    return
+  }
+  try {
+    const resp = await chrome.tabs.sendMessage(tab.id, { type: 'CLEAR_PADDER_AUTOFILL' })
+    if (status) {
+      status.textContent =
+        resp?.cleared > 0
+          ? `Cleared ${resp.cleared} text field${resp.cleared === 1 ? '' : 's'} Padder filled.`
+          : 'No Padder text left to clear.'
+    }
+  } catch {
+    if (status) status.textContent = 'Refresh the form tab, then try again.'
+  }
+})
+
+document.getElementById('clearProfileBtn')?.addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'CLEAR_APPLICANT_PROFILE' })
+  await renderProfile()
+})
+
+document.getElementById('profileList')?.addEventListener('click', async (event) => {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const dayBtn = target.closest('[data-clear-from]')
+  if (dayBtn) {
+    await chrome.runtime.sendMessage({
+      type: 'CLEAR_APPLICANT_HISTORY',
+      from: Number(dayBtn.getAttribute('data-clear-from')),
+      to: Number(dayBtn.getAttribute('data-clear-to')),
+    })
+    await renderProfile()
+    return
+  }
+  const itemBtn = target.closest('[data-forget-answer], [data-forget-slot]')
+  if (!itemBtn) return
+  await chrome.runtime.sendMessage({
+    type: 'FORGET_APPLICANT_HISTORY',
+    answerId: itemBtn.getAttribute('data-forget-answer') || '',
+    slotKey: itemBtn.getAttribute('data-forget-slot') || '',
+  })
+  await renderProfile()
+})
+
 recordBtn.addEventListener('click', () => {
   void recordActiveTab()
 })
@@ -207,11 +407,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
   void render()
   void renderAuth()
   void renderCopilotStatus()
+  void renderProfile()
 })
 
 void render()
 void renderAuth()
 void renderCopilotStatus()
+void renderProfile()
 const refreshTimer = setInterval(() => {
   void render()
 }, 800)

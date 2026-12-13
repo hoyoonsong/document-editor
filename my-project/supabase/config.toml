@@ -10,3 +10,6 @@ verify_jwt = false
 
 [functions.suggest-title]
 verify_jwt = false
+
+[functions.suggest-form-tab]
+verify_jwt = false

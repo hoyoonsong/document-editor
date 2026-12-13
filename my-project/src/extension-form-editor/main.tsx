@@ -54,6 +54,11 @@ import {
 } from './FormSelectionToolbar'
 import { FormCommentComposer } from './FormCommentComposer'
 import { FormCommentsSidebar } from './FormCommentsSidebar'
+import { FormProfileBar } from './FormProfileBar'
+import {
+  profileFactsForAgent,
+  type ApplicantProfile,
+} from './applicantProfile'
 import './form-editor.css'
 
 const FormAgentSidebarLazy = lazy(async () => {
@@ -177,6 +182,9 @@ type InitPayload = {
   pageTitle: string
   fieldIndex?: number
   initialText: string
+  autocomplete?: string
+  fieldName?: string
+  inputType?: string
   /** User typed in the form box. Show that text; Done pushes it to the doc. */
   preferFormText?: boolean
   pageFields?: PageFieldSnapshot[]
@@ -229,6 +237,9 @@ function FormEditorApp() {
     pageTitle: string
     fieldIndex: number
     pageFields: PageFieldSnapshot[]
+    autocomplete: string
+    fieldName: string
+    inputType: string
   } | null>(null)
   const [session, setSession] = useState<SessionInfo>({ signedIn: false })
   const [docId, setDocId] = useState<string | null>(null)
@@ -241,6 +252,9 @@ function FormEditorApp() {
   const [commentQuote, setCommentQuote] = useState('')
   const [comments, setComments] = useState<CommentThread[]>([])
   const [commentsOpen, setCommentsOpen] = useState(false)
+  const [profile, setProfile] = useState<ApplicantProfile | null>(null)
+  const [trackingEnabled, setTrackingEnabled] = useState(true)
+  const [liveText, setLiveText] = useState('')
 
   const syncTimer = useRef<number | null>(null)
   const draftTimer = useRef<number | null>(null)
@@ -352,6 +366,49 @@ function FormEditorApp() {
         tabIdRef.current = resp.tabId
       }
       return resp.documentId
+    },
+    [],
+  )
+
+  const loadProfile = useCallback(async () => {
+    try {
+      const resp = await sendBg<{
+        ok?: boolean
+        profile?: ApplicantProfile
+        trackingEnabled?: boolean
+      }>({
+        type: 'GET_APPLICANT_PROFILE',
+      })
+      if (resp?.ok && resp.profile) setProfile(resp.profile)
+      if (typeof resp?.trackingEnabled === 'boolean') setTrackingEnabled(resp.trackingEnabled)
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  const rememberFields = useCallback(
+    async (
+      fields: Array<{
+        label: string
+        value: string
+        hostname?: string
+        source?: string
+        autocomplete?: string
+        name?: string
+        inputType?: string
+      }>,
+    ) => {
+      const usable = fields.filter((f) => f.label && f.value.trim())
+      if (usable.length === 0) return
+      try {
+        const resp = await sendBg<{ ok?: boolean; profile?: ApplicantProfile }>({
+          type: 'REMEMBER_APPLICANT_FIELDS',
+          fields: usable,
+        })
+        if (resp?.ok && resp.profile) setProfile(resp.profile)
+      } catch {
+        /* ignore */
+      }
     },
     [],
   )
@@ -578,6 +635,7 @@ function FormEditorApp() {
       const plain = plainTextAcceptingChanges(ed)
       postToParent({ type: 'JOCUMENT_FORM_DIRTY', text: plain })
       syncPlain(plain)
+      setLiveText(plain)
     },
   })
   editorRef.current = editor
@@ -605,6 +663,9 @@ function FormEditorApp() {
         pageTitle,
         fieldIndex,
         pageFields,
+        autocomplete: payload.autocomplete || '',
+        fieldName: payload.fieldName || '',
+        inputType: payload.inputType || '',
       }
       setMeta(nextMeta)
       metaRef.current = nextMeta
@@ -751,7 +812,19 @@ function FormEditorApp() {
       const preferForm = Boolean(payload.preferFormText) && formSeed.trim().length > 0
       // Name has to be known before comments are painted, or they stay "You".
       const signedIn = await refreshSession()
+      await loadProfile()
+      void rememberFields(
+        pageFields
+          .filter((f) => f.plaintext?.trim())
+          .map((f) => ({
+            label: f.label,
+            value: f.plaintext,
+            hostname: payload.hostname,
+            source: /neopply/i.test(payload.hostname) ? 'neopply' : 'page',
+          })),
+      )
       let seed = applyLinkContent(await pullLink(0, formSeed), formSeed, preferForm)
+      setLiveText(seed)
       requestAnimationFrame(() => editor?.commands.focus('end'))
       if (signedIn) {
         const id = await ensureDocument(
@@ -787,7 +860,7 @@ function FormEditorApp() {
         setHint('Sign in for autofill + paste report')
       }
     },
-    [editor, ensureDocument, refreshSession, saveLocalDraft, syncPlain],
+    [editor, ensureDocument, loadProfile, refreshSession, rememberFields, saveLocalDraft, syncPlain],
   )
 
   useEffect(() => {
@@ -799,8 +872,9 @@ function FormEditorApp() {
     window.addEventListener('message', onMessage)
     postToParent({ type: 'JOCUMENT_FORM_READY' })
     void refreshSession()
+    void loadProfile()
     return () => window.removeEventListener('message', onMessage)
-  }, [applyInit, refreshSession])
+  }, [applyInit, loadProfile, refreshSession])
 
   // Close agent if admin disables it while open.
   useEffect(() => {
@@ -895,6 +969,19 @@ function FormEditorApp() {
     if (draftTimer.current) window.clearTimeout(draftTimer.current)
     void (async () => {
       await saveLocalDraft(text)
+      if (metaRef.current && text.trim()) {
+        await rememberFields([
+          {
+            label: metaRef.current.label,
+            value: text,
+            hostname: metaRef.current.hostname,
+            source: /neopply/i.test(metaRef.current.hostname) ? 'neopply' : 'fill',
+            autocomplete: metaRef.current.autocomplete,
+            name: metaRef.current.fieldName,
+            inputType: metaRef.current.inputType,
+          },
+        ])
+      }
       // Must await cloud flush — debounced sync often hasn't fired yet on Done.
       await flushCloudSync(text)
       postToParent({ type: 'JOCUMENT_FORM_APPLY', text, close: true })
@@ -1129,6 +1216,48 @@ function FormEditorApp() {
           onClose={() => setCommentOpen(false)}
         />
 
+        {meta ? (
+          <FormProfileBar
+            field={{
+              label: meta.label,
+              autocomplete: meta.autocomplete,
+              name: meta.fieldName,
+              inputType: meta.inputType,
+            }}
+            profile={profile}
+            pageFields={meta.pageFields}
+            currentText={liveText}
+            trackingEnabled={trackingEnabled}
+            onToggleTracking={(enabled) => {
+              setTrackingEnabled(enabled)
+              void sendBg({ type: 'SET_ANSWER_TRACKING', enabled })
+            }}
+            onUse={(value) => {
+              if (!editor) return
+              const html = meta.isEmail
+                ? `<p>${value
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')}</p>`
+                : normalizeFormEditorHtml(plainTextToHtml(value))
+              editor.commands.setContent(html)
+              const plain = plainTextAcceptingChanges(editor)
+              setLiveText(plain)
+              postToParent({ type: 'JOCUMENT_FORM_DIRTY', text: plain })
+              syncPlain(plain)
+            }}
+            onForget={(kind, key) => {
+              void sendBg<{ ok?: boolean; profile?: ApplicantProfile }>({
+                type: 'FORGET_APPLICANT_FACT',
+                kind,
+                key,
+              }).then((resp) => {
+                if (resp?.ok && resp.profile) setProfile(resp.profile)
+              })
+            }}
+          />
+        ) : null}
+
         {pendingCount > 0 ? (
           <div className="joc-tc-bar">
             <button
@@ -1265,6 +1394,7 @@ function FormEditorApp() {
             }}
             onRequestSignIn={requestSignIn}
             sendBg={sendBg}
+            profileFacts={profileFactsForAgent(profile)}
           />
         </Suspense>
       ) : null}

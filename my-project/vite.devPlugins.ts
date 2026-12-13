@@ -11,6 +11,7 @@ import {
 import { assertOpenAiKeyForDev, loadOpenAiKey } from './server/loadOpenAiKey'
 import { assertGroqKeyForDev, loadGroqKey } from './server/loadGroqKey'
 import { suggestTitleFromExcerpt } from './server/suggestTitle'
+import { suggestFormTabName, type FormTabContext } from './server/suggestFormTab'
 
 function readJsonBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -199,6 +200,58 @@ function suggestTitleDevPlugin(projectRoot: string): Plugin {
   }
 }
 
+function suggestFormTabDevPlugin(projectRoot: string): Plugin {
+  return {
+    name: 'suggest-form-tab-dev-api',
+    configureServer(server) {
+      assertGroqKeyForDev(projectRoot, server.config.mode)
+      server.middlewares.use(async (req, res, next) => {
+        const url = req.url ?? ''
+        if (!url.startsWith('/api/suggest-form-tab')) return next()
+
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.setHeader(
+            'Access-Control-Allow-Headers',
+            'authorization, content-type, apikey',
+          )
+          res.end()
+          return
+        }
+
+        if (req.method !== 'POST') return next()
+
+        const groqKey = loadGroqKey(projectRoot, server.config.mode)
+        if (!groqKey) {
+          res.statusCode = 500
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'GROQ_API_KEY not configured' }))
+          return
+        }
+
+        try {
+          const raw = await readJsonBody(req)
+          const body = JSON.parse(raw) as { context?: FormTabContext }
+          const title = await suggestFormTabName(body.context ?? {}, groqKey)
+          res.setHeader('Content-Type', 'application/json')
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.end(JSON.stringify({ title }))
+        } catch (e) {
+          res.statusCode = 500
+          res.setHeader('Content-Type', 'application/json')
+          res.end(
+            JSON.stringify({
+              error: e instanceof Error ? e.message : 'Form tab name failed',
+            }),
+          )
+        }
+      })
+    },
+  }
+}
+
 function agentChatDevPlugin(projectRoot: string): Plugin {
   return {
     name: 'agent-chat-dev-api',
@@ -357,5 +410,6 @@ export function devPlugins(projectRoot: string): Plugin[] {
     agentChatDevPlugin(projectRoot),
     autofillDevPlugin(projectRoot),
     suggestTitleDevPlugin(projectRoot),
+    suggestFormTabDevPlugin(projectRoot),
   ]
 }

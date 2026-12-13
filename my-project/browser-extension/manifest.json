@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Padder — Paste Source & Form Copilot",
-  "version": "0.3.36",
+  "version": "0.3.41",
   "action": {
     "default_title": "Padder",
     "default_popup": "popup.html",
@@ -45,7 +45,14 @@
     },
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["content-form-copilot.js"],
+      "js": ["content-form-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["form-page-label.js", "content-form-copilot.js"],
       "run_at": "document_idle",
       "all_frames": true
     }

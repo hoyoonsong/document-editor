@@ -83,6 +83,7 @@ type Props = {
   onApplyDraft: (text: string) => void
   onRequestSignIn: () => void
   sendBg: <T = unknown>(msg: Record<string, unknown>) => Promise<T>
+  profileFacts?: string
 }
 
 const SUGGESTIONS = [
@@ -288,6 +289,7 @@ export function FormAgentSidebar({
   onApplyDraft,
   onRequestSignIn,
   sendBg,
+  profileFacts = '',
 }: Props) {
   const [input, setInput] = useState('')
   const [conversationLog, setConversationLog] = useState<AgentMessage[]>([])
@@ -316,6 +318,8 @@ export function FormAgentSidebar({
   documentIdRef.current = documentId
   const workspaceTabIdRef = useRef(workspaceTabId)
   workspaceTabIdRef.current = workspaceTabId
+  const profileFactsRef = useRef(profileFacts)
+  profileFactsRef.current = profileFacts
   const onEditsAppliedRef = useRef(onEditsApplied)
   onEditsAppliedRef.current = onEditsApplied
   const chatRef = useRef<{
@@ -396,6 +400,7 @@ export function FormAgentSidebar({
               withoutTools: false,
               formFieldLabel: fieldLabelRef.current,
               formFieldText: getFieldTextRef.current(),
+              formProfileFacts: profileFactsRef.current || undefined,
             },
           }
         },

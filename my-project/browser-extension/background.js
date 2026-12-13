@@ -1,9 +1,12 @@
+importScripts('applicant-profile.js', 'form-page-label.js')
+
 /** @typedef {{ url: string, title: string, hostname: string, copiedAt: number, tabId?: number }} CopyEntry */
 
 const STORAGE_KEY = 'pasteSourceCopies'
 const SESSION_LATEST_KEY = 'pasteSourceLatest'
 const JOCUMENT_SESSION_KEY = 'jocumentSession'
 const FORM_DOC_MAP_KEY = 'jocumentFormDocMap'
+const FORM_TAB_AI_KEY = 'jocumentFormTabAiNames'
 const PREFERRED_APP_ORIGIN_KEY = 'preferredAppOrigin'
 const MAX_ENTRIES = 40
 const VERSION = '0.3.26'
@@ -175,12 +178,27 @@ async function pingFormCopilot(tabId) {
   }
 }
 
-async function injectFormCopilot(tabId) {
+async function injectFormMain(tabId) {
   if (!chrome.scripting?.executeScript || !tabId) return false
   try {
     await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
-      files: ['content-form-copilot.js'],
+      files: ['content-form-main.js'],
+      world: 'MAIN',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function injectFormCopilot(tabId) {
+  if (!chrome.scripting?.executeScript || !tabId) return false
+  await injectFormMain(tabId)
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ['form-page-label.js', 'content-form-copilot.js'],
     })
     return true
   } catch {
@@ -195,6 +213,8 @@ async function ensureScriptsInTab(tabId) {
   if (!(await pingCopyScript(tabId))) {
     await injectCopyScripts(tabId)
   }
+  // Page-world writer has to be present even when the copilot script already is.
+  await injectFormMain(tabId)
   if (!(await pingFormCopilot(tabId))) {
     await injectFormCopilot(tabId)
   }
@@ -295,6 +315,289 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm.name !== 'ensure-copy-scripts') return
   void warmInjectOpenTabs()
 })
+
+const NEOPPLY_PROJECT_REF = 'sebwzugagzamomcicutc'
+const NEOPPLY_SUPABASE_URL = 'https://sebwzugagzamomcicutc.supabase.co'
+const NEOPPLY_ANON_KEY =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNlYnd6dWdhZ3phbW9tY2ljdXRjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTYwMDU3NDAsImV4cCI6MjA3MTU4MTc0MH0.icUihM_yXRdCWteUPBzz9HBE7revF2vTUMJ98g7gF5Q'
+const NEOPPLY_SYNC_KEY = 'padderNeopplySync'
+
+let neopplyImportInflight = null
+let neopplyImportedToken = ''
+let neopplyImportedAt = 0
+
+function plainNeopplyText(value) {
+  return String(value || '')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function neopplyChoiceText(entry) {
+  if (typeof entry === 'string') return entry.trim()
+  if (entry && typeof entry === 'object' && entry.__other === true) {
+    return String(entry.text || '').trim()
+  }
+  return ''
+}
+
+function neopplyAnswerObservation(field, value, answeredAt) {
+  const label = plainNeopplyText(field.label || field.name || '')
+  if (!label || value == null || value === '') return null
+  const type = String(field.type || '').toLowerCase()
+  const at = Date.parse(answeredAt)
+  const updatedAt = Number.isFinite(at) ? at : Date.now()
+  const options = Array.isArray(field.options)
+    ? field.options.map((item) => plainNeopplyText(item)).filter(Boolean).slice(0, 40)
+    : []
+
+  if (type === 'checkbox' || type === 'select' || type === 'multiple_choice' || type === 'conditional') {
+    let selected = []
+    if (typeof value === 'boolean') selected = [value ? 'Yes' : 'No']
+    else if (typeof value === 'string' && value.trim()) selected = [value.trim()]
+    else if (Array.isArray(value)) selected = value.map(neopplyChoiceText).filter(Boolean)
+    else selected = [neopplyChoiceText(value)].filter(Boolean)
+    if (selected.length === 0) return null
+    return {
+      label,
+      question: label,
+      value: selected.join(', '),
+      kind: type === 'checkbox' || selected.length > 1 ? 'checkbox' : 'choice',
+      options: options.length ? options : selected,
+      selected,
+      source: 'neopply',
+      hostname: 'neopply.com',
+      updatedAt,
+    }
+  }
+
+  let text = ''
+  if (typeof value === 'string' || typeof value === 'number') text = String(value).trim()
+  else if (typeof value === 'boolean') text = value ? 'Yes' : 'No'
+  else if (Array.isArray(value)) text = value.map(neopplyChoiceText).filter(Boolean).join(', ')
+  else if (value && typeof value === 'object') {
+    if (typeof value.address === 'string' && value.address.trim()) text = value.address.trim()
+    else if (value.__other === true) text = String(value.text || '').trim()
+    else {
+      const place = [value.city, value.state, value.country]
+        .map((part) => (typeof part === 'string' ? part.trim() : ''))
+        .filter(Boolean)
+        .join(', ')
+      text = place
+    }
+  }
+  if (!text || text.startsWith('data:')) return null
+  return {
+    label,
+    question: label,
+    value: text.slice(0, 4000),
+    kind: 'text',
+    source: 'neopply',
+    hostname: 'neopply.com',
+    updatedAt,
+  }
+}
+
+function walkNeopplyFields(fields, answers, answeredAt, out) {
+  if (!Array.isArray(fields) || !answers || typeof answers !== 'object') return
+  for (const item of fields) {
+    if (!item || typeof item !== 'object') continue
+    const type = String(item.type || '').toLowerCase()
+    if (type === 'page' || type === 'section') {
+      walkNeopplyFields(item.items, answers, answeredAt, out)
+      walkNeopplyFields(item.fields, answers, answeredAt, out)
+      continue
+    }
+    if (type === 'conditional' || Array.isArray(item.branches)) {
+      const key = typeof item.key === 'string' ? item.key : item.id
+      if (key && Object.prototype.hasOwnProperty.call(answers, key)) {
+        const obs = neopplyAnswerObservation(item, answers[key], answeredAt)
+        if (obs) out.push(obs)
+      }
+      for (const branch of item.branches || []) {
+        walkNeopplyFields(branch?.fields, answers, answeredAt, out)
+      }
+      continue
+    }
+    const key = typeof item.key === 'string' ? item.key : typeof item.id === 'string' ? item.id : ''
+    if (!key || key === 'profile' || key === 'coalition_common') continue
+    if (!Object.prototype.hasOwnProperty.call(answers, key)) continue
+    const obs = neopplyAnswerObservation(item, answers[key], answeredAt)
+    if (obs) out.push(obs)
+  }
+}
+
+function profileObservationsFromNeopply(profile, updatedAt) {
+  if (!profile || typeof profile !== 'object') return []
+  const out = []
+  const push = (label, value, slot) => {
+    const text = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
+    if (!text) return
+    out.push({
+      label,
+      value: text,
+      slot,
+      source: 'neopply',
+      hostname: 'neopply.com',
+      kind: 'text',
+      updatedAt,
+    })
+  }
+  const full =
+    profile.full_name ||
+    [profile.given_name, profile.family_name].filter(Boolean).join(' ')
+  push('Full name', full, 'full_name')
+  push('First name', profile.given_name, 'given_name')
+  push('Last name', profile.family_name, 'family_name')
+  push('Email', profile.email, 'email')
+  push('Phone', profile.phone_number, 'phone')
+  push('Date of birth', profile.date_of_birth, 'date_of_birth')
+  push('Sex', profile.sex, 'sex')
+  push('Street', profile.address_line1, 'address_line1')
+  push('Address line 2', profile.address_line2, 'address_line2')
+  push('City', profile.address_city, 'address_city')
+  push('State', profile.address_state, 'address_state')
+  push('ZIP', profile.address_postal_code, 'address_postal_code')
+  push('Country', profile.address_country, 'address_country')
+  push('Personal statement', profile.personal_statement, 'personal_statement')
+  push(
+    'Parent / guardian',
+    profile.parent_guardian_name ||
+      [profile.parent_guardian_first_name, profile.parent_guardian_last_name].filter(Boolean).join(' '),
+    'parent_guardian_name',
+  )
+  push('Parent email', profile.parent_guardian_email, 'parent_guardian_email')
+  push('Parent phone', profile.parent_guardian_phone, 'parent_guardian_phone')
+  push('Parent street', profile.parent_address_line1)
+  push('Parent city', profile.parent_address_city)
+  push('Parent state', profile.parent_address_state)
+  push('Parent ZIP', profile.parent_address_postal_code)
+  push('Parent country', profile.parent_address_country)
+  push(
+    'Emergency contact',
+    profile.emergency_contact_name ||
+      [profile.emergency_contact_first_name, profile.emergency_contact_last_name]
+        .filter(Boolean)
+        .join(' '),
+    'emergency_contact_name',
+  )
+  push('Emergency phone', profile.emergency_contact_phone, 'emergency_contact_phone')
+  push('Emergency email', profile.emergency_contact_email)
+  push('Emergency relation', profile.emergency_contact_relation)
+  push('Parent relation', profile.parent_guardian_relation)
+  return out
+}
+
+async function neopplyRpc(accessToken, name) {
+  const res = await fetch(`${NEOPPLY_SUPABASE_URL}/rest/v1/rpc/${name}`, {
+    method: 'POST',
+    headers: {
+      apikey: NEOPPLY_ANON_KEY,
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: '{}',
+  })
+  if (!res.ok) return null
+  return res.json()
+}
+
+async function importNeopplyAccount(accessToken) {
+  const token = typeof accessToken === 'string' ? accessToken.trim() : ''
+  if (!token) return { ok: false, imported: 0 }
+  if (token === neopplyImportedToken && Date.now() - neopplyImportedAt < 45_000) {
+    return { ok: true, imported: 0, cached: true }
+  }
+  if (neopplyImportInflight) return neopplyImportInflight
+  neopplyImportInflight = (async () => {
+    try {
+      const [snapshot, past] = await Promise.all([
+        neopplyRpc(token, 'get_profile_snapshot'),
+        neopplyRpc(token, 'my_past_form_responses_v1'),
+      ])
+      const observations = []
+      const rows = Array.isArray(past) ? past.slice() : []
+      rows.sort((a, b) => Date.parse(a?.answered_at || '') - Date.parse(b?.answered_at || ''))
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue
+        const answers = row.answers && typeof row.answers === 'object' ? row.answers : {}
+        const answeredAt = typeof row.answered_at === 'string' ? row.answered_at : ''
+        const at = Date.parse(answeredAt)
+        if (answers.profile && typeof answers.profile === 'object') {
+          observations.push(
+            ...profileObservationsFromNeopply(
+              answers.profile,
+              Number.isFinite(at) ? at : Date.now(),
+            ),
+          )
+        }
+        walkNeopplyFields(row.fields, answers, answeredAt, observations)
+      }
+      if (snapshot && typeof snapshot === 'object') {
+        observations.push(...profileObservationsFromNeopply(snapshot, Date.now()))
+      }
+      if (observations.length > 0) {
+        await self.PadderApplicantProfile.rememberObservations(observations, { force: true })
+      }
+      neopplyImportedToken = token
+      neopplyImportedAt = Date.now()
+      await chrome.storage.local.set({
+        [NEOPPLY_SYNC_KEY]: {
+          at: Date.now(),
+          imported: observations.length,
+          ok: true,
+        },
+      })
+      return { ok: true, imported: observations.length }
+    } catch {
+      await chrome.storage.local.set({
+        [NEOPPLY_SYNC_KEY]: { at: Date.now(), imported: 0, ok: false },
+      })
+      return { ok: false, imported: 0 }
+    } finally {
+      neopplyImportInflight = null
+    }
+  })()
+  return neopplyImportInflight
+}
+
+async function refreshNeopplyFromTabs() {
+  try {
+    const tabs = await chrome.tabs.query({})
+    let token = ''
+    for (const tab of tabs) {
+      if (!tab?.id) continue
+      try {
+        const resp = await chrome.tabs.sendMessage(
+          tab.id,
+          { type: 'SYNC_NEOPPLY' },
+          { frameId: 0 },
+        )
+        if (resp?.accessToken) {
+          token = resp.accessToken
+          break
+        }
+      } catch {
+        /* tab has no content script */
+      }
+    }
+    if (!token) {
+      const prev = await chrome.storage.local.get(NEOPPLY_SYNC_KEY)
+      if (!prev?.[NEOPPLY_SYNC_KEY]?.missing) {
+        await chrome.storage.local.set({
+          [NEOPPLY_SYNC_KEY]: { at: Date.now(), imported: 0, ok: false, missing: true },
+        })
+      }
+      return { ok: false, missing: true }
+    }
+    return importNeopplyAccount(token)
+  } catch {
+    return { ok: false }
+  }
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'RECORD_COPY') {
@@ -798,6 +1101,211 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true
   }
 
+  if (msg?.type === 'IMPORT_NEOPPLY') {
+    void (async () => {
+      try {
+        const result = await importNeopplyAccount(msg.accessToken)
+        sendResponse(result)
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'GET_APPLICANT_PROFILE') {
+    void (async () => {
+      try {
+        await Promise.race([
+          refreshNeopplyFromTabs(),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ])
+        const profile = await self.PadderApplicantProfile.readProfile()
+        const sync = await chrome.storage.local.get(NEOPPLY_SYNC_KEY)
+        const trackingEnabled = await self.PadderApplicantProfile.isTrackingEnabled()
+        const map = await getFormDocMap()
+        for (const answer of profile.answers || []) {
+          if (!answer || answer.corrected || (answer.kind && answer.kind !== 'text')) continue
+          const draft = answer.fieldKey ? map[answer.fieldKey] : null
+          if (draft && typeof draft.plaintext === 'string' && draft.plaintext.trim()) {
+            answer.value = draft.plaintext
+            answer.answer = draft.plaintext
+            if (answer.source !== 'neopply') answer.source = 'doc'
+          }
+        }
+        sendResponse({
+          ok: true,
+          profile,
+          trackingEnabled,
+          neopplySync: sync?.[NEOPPLY_SYNC_KEY] || null,
+        })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'SET_ANSWER_TRACKING') {
+    void (async () => {
+      try {
+        const trackingEnabled = await self.PadderApplicantProfile.setTrackingEnabled(
+          msg.enabled !== false,
+        )
+        sendResponse({ ok: true, trackingEnabled })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'PLAN_FORM_AUTOFILL') {
+    void (async () => {
+      try {
+        const profile = await self.PadderApplicantProfile.readProfile()
+        const plan = self.PadderApplicantProfile.planAutofill(profile, {
+          texts: Array.isArray(msg.texts) ? msg.texts : [],
+          choices: Array.isArray(msg.choices) ? msg.choices : [],
+        })
+        sendResponse({ ok: true, ...plan })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'GET_ANSWER_TRACKING') {
+    void (async () => {
+      try {
+        const trackingEnabled = await self.PadderApplicantProfile.isTrackingEnabled()
+        const profile = await self.PadderApplicantProfile.readProfile()
+        sendResponse({ ok: true, trackingEnabled, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'REMEMBER_APPLICANT_FIELDS') {
+    void (async () => {
+      try {
+        const observations = Array.isArray(msg.fields) ? msg.fields : []
+        const profile = await self.PadderApplicantProfile.rememberObservations(observations)
+        sendResponse({ ok: true, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'FORGET_APPLICANT_FACT') {
+    void (async () => {
+      try {
+        const profile = await self.PadderApplicantProfile.forgetFact(
+          msg.kind === 'answer' ? 'answer' : 'slot',
+          typeof msg.key === 'string' ? msg.key : '',
+        )
+        sendResponse({ ok: true, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'FORGET_APPLICANT_LABEL') {
+    void (async () => {
+      try {
+        const profile = await self.PadderApplicantProfile.forgetAnswerLabel(
+          typeof msg.label === 'string' ? msg.label : '',
+        )
+        sendResponse({ ok: true, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'FORGET_APPLICANT_HISTORY') {
+    void (async () => {
+      try {
+        if (typeof msg.answerId === 'string' && msg.answerId) {
+          await self.PadderApplicantProfile.forgetFact('answer', msg.answerId)
+        }
+        const profile =
+          typeof msg.slotKey === 'string' && msg.slotKey
+            ? await self.PadderApplicantProfile.forgetFact('slot', msg.slotKey)
+            : await self.PadderApplicantProfile.readProfile()
+        sendResponse({ ok: true, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'CLEAR_APPLICANT_HISTORY') {
+    void (async () => {
+      try {
+        const profile = await self.PadderApplicantProfile.clearHistory(msg.from, msg.to)
+        sendResponse({ ok: true, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'CLEAR_APPLICANT_PROFILE') {
+    void (async () => {
+      try {
+        const profile = await self.PadderApplicantProfile.clearProfile()
+        sendResponse({ ok: true, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
   if (msg?.type === 'GET_FORM_DRAFTS_FOR_PAGE') {
     void (async () => {
       const prefix =
@@ -879,7 +1387,52 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           updatedAt: Date.now(),
         }
         await setFormDocMap(map)
+        const label = typeof msg.label === 'string' ? msg.label : prev.label
+        if (label && plaintext.trim()) {
+          void self.PadderApplicantProfile.rememberObservations([
+            {
+              label,
+              value: plaintext,
+              hostname: hostname || '',
+              source: /neopply/i.test(hostname || '') ? 'neopply' : 'fill',
+              fieldKey,
+              documentId:
+                typeof msg.documentId === 'string' ? msg.documentId : prev.documentId || '',
+              kind: 'text',
+            },
+          ])
+        }
         sendResponse({ ok: true })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'SUMMARIZE_FORM_TAB') {
+    void (async () => {
+      try {
+        const session = await getJocumentSession()
+        if (!session?.accessToken) {
+          sendResponse({ ok: false, needsAuth: true, error: 'not signed in' })
+          return
+        }
+        const hostname =
+          typeof msg.hostname === 'string' && msg.hostname
+            ? msg.hostname
+            : typeof sender?.tab?.url === 'string'
+              ? new URL(sender.tab.url).hostname
+              : ''
+        const pagePath =
+          typeof msg.pagePath === 'string' && msg.pagePath ? msg.pagePath : '/'
+        const context =
+          msg.context && typeof msg.context === 'object' ? msg.context : {}
+        const title = await summarizeFormTab(session, hostname, pagePath, context)
+        sendResponse({ ok: Boolean(title), title: title || null })
       } catch (err) {
         sendResponse({
           ok: false,
@@ -1537,6 +2090,126 @@ async function setFormDocMap(map) {
   await chrome.storage.local.set({ [FORM_DOC_MAP_KEY]: map })
 }
 
+function formTabAiCacheKey(hostname, pagePath) {
+  return formPageKey(hostname, pagePath)
+}
+
+async function cachedFormTabName(hostname, pagePath) {
+  const data = await chrome.storage.local.get(FORM_TAB_AI_KEY)
+  const all = data[FORM_TAB_AI_KEY]
+  if (!all || typeof all !== 'object') return ''
+  const hit = all[formTabAiCacheKey(hostname, pagePath)]
+  const title = typeof hit?.title === 'string' ? hit.title.trim() : ''
+  return title
+}
+
+async function storeFormTabName(hostname, pagePath, title, fingerprint) {
+  const data = await chrome.storage.local.get(FORM_TAB_AI_KEY)
+  const all =
+    data[FORM_TAB_AI_KEY] && typeof data[FORM_TAB_AI_KEY] === 'object'
+      ? { ...data[FORM_TAB_AI_KEY] }
+      : {}
+  all[formTabAiCacheKey(hostname, pagePath)] = {
+    title,
+    fingerprint,
+    updatedAt: Date.now(),
+  }
+  await chrome.storage.local.set({ [FORM_TAB_AI_KEY]: all })
+}
+
+function formTabFingerprint(context) {
+  const questions = Array.isArray(context?.questions) ? context.questions.join('|') : ''
+  return [
+    context?.path || '',
+    context?.documentTitle || '',
+    context?.heading || '',
+    String(context?.intro || '').slice(0, 400),
+    questions.slice(0, 400),
+  ].join('\n')
+}
+
+async function requestFormTabSummary(session, context) {
+  const localOrigin = await findReachableLocalOrigin()
+  if (localOrigin) {
+    try {
+      const res = await fetch(`${localOrigin}/api/suggest-form-tab`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ context }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && typeof json.title === 'string' && json.title) return json.title
+    } catch {
+      /* fall through to the deployed function */
+    }
+  }
+  const res = await fetch(`${session.supabaseUrl}/functions/v1/suggest-form-tab`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: session.anonKey,
+      Authorization: `Bearer ${session.accessToken}`,
+    },
+    body: JSON.stringify({ context }),
+  })
+  const json = await res.json().catch(() => ({}))
+  if (!res.ok) return ''
+  return typeof json.title === 'string' ? json.title : ''
+}
+
+async function renameFormPageTab(session, hostname, pagePath, tabLabel) {
+  const map = await getFormDocMap()
+  const pageKey = formPageKey(hostname, pagePath)
+  const pKey = pageMapKey(pageKey)
+  const pageEntry = map[pKey]
+  if (!pageEntry || typeof pageEntry !== 'object') return
+  map[pKey] = { ...pageEntry, title: tabLabel, updatedAt: Date.now() }
+  await setFormDocMap(map)
+  const documentId = typeof pageEntry.documentId === 'string' ? pageEntry.documentId : ''
+  const tabId = typeof pageEntry.tabId === 'string' ? pageEntry.tabId : ''
+  if (!documentId || !tabId) return
+  const row = await fetchDocumentRow(session, documentId)
+  const workspace = parseFormWorkspace(row?.workspace_json)
+  if (!workspace) return
+  const tabs = workspace.tabs.map((t) =>
+    t.id === tabId ? { ...t, label: tabLabel } : t,
+  )
+  const tabBodies = { ...workspace.tabBodies }
+  const sourceUrl = formSourceUrl(hostname, pagePath, pageEntry.pageUrl)
+  if (sourceUrl && tabBodies[tabId]) {
+    tabBodies[tabId] = withFormSourceLine(tabBodies[tabId], tabLabel, sourceUrl)
+  }
+  await syncDocumentWorkspaceJson(
+    session,
+    documentId,
+    buildFormWorkspacePayload(tabs, workspace.activeId, tabBodies, {
+      keepBodies: true,
+      markFormSync: true,
+    }),
+  )
+}
+
+async function summarizeFormTab(session, hostname, pagePath, context) {
+  const fingerprint = formTabFingerprint(context)
+  const data = await chrome.storage.local.get(FORM_TAB_AI_KEY)
+  const all = data[FORM_TAB_AI_KEY]
+  const hit = all && typeof all === 'object' ? all[formTabAiCacheKey(hostname, pagePath)] : null
+  if (hit && hit.fingerprint === fingerprint && typeof hit.title === 'string' && hit.title) {
+    return hit.title
+  }
+  const raw = await requestFormTabSummary(session, context)
+  const title =
+    typeof sanitizeFormTabTitle === 'function' ? sanitizeFormTabTitle(raw) : String(raw || '').trim()
+  if (!title) return ''
+  await storeFormTabName(hostname, pagePath, title, fingerprint)
+  try {
+    await renameFormPageTab(session, hostname, pagePath, title)
+  } catch {
+    /* tab may not exist yet; the next sync uses the cached name */
+  }
+  return title
+}
+
 async function supabaseRpc(session, fnName, args) {
   const url = `${session.supabaseUrl}/rest/v1/rpc/${fnName}`
   const res = await fetch(url, {
@@ -1785,42 +2458,6 @@ function pageTabId(pageKey) {
   return `fp-${(h >>> 0).toString(16)}`
 }
 
-function cleanPageTitle(pageTitle) {
-  return String(pageTitle || '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*-\s*Google Forms\s*$/i, '')
-    .replace(/\s*[|–—-]\s*.*$/, '')
-    .trim()
-}
-
-function formPageTabLabel(pageTitle, pagePath) {
-  const path = String(pagePath || '/')
-  const title = cleanPageTitle(pageTitle)
-
-  // Google Forms: path leaf is always "viewform" — use the form title instead.
-  if (/\/forms\//i.test(path)) {
-    if (title && title.length > 1 && !/^(viewform|formresponse)$/i.test(title)) {
-      return title.slice(0, 48)
-    }
-    return 'Google Form'
-  }
-
-  const parts = path.split('/').filter(Boolean)
-  // Prefer path semantics so /profile vs /apply aren't both "Neopply".
-  if (parts.some((p) => /^apply$/i.test(p))) return 'Application'
-  if (parts.some((p) => /^profile$/i.test(p))) return 'Profile'
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const seg = parts[i]
-    if (!seg || /^[0-9a-f-]{20,}$/i.test(seg)) continue
-    if (/^(viewform|formresponse|edit|view)$/i.test(seg)) continue
-    const pretty = decodeURIComponent(seg)
-      .replace(/[-_]+/g, ' ')
-      .replace(/\b\w/g, (c) => c.toUpperCase())
-    if (pretty) return pretty.slice(0, 48)
-  }
-  if (title && title.length > 2) return title.slice(0, 48)
-  return 'Page'
-}
 
 function emptyFormBody() {
   return { content: [], plainFallback: '' }
@@ -2876,7 +3513,8 @@ async function ensureHostDocAndPageTab(
   const pKey = pageMapKey(pageKey)
   const pageEntry = map[pKey] || {}
   const tabId = pageTabId(pageKey)
-  const tabLabel = formPageTabLabel(pageTitle, pagePath)
+  const cachedTab = await cachedFormTabName(hostname, pagePath)
+  const tabLabel = cachedTab || formPageTabLabel(pageTitle, pagePath, hostname)
 
   let documentId =
     typeof hostEntry.documentId === 'string'

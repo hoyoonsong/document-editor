@@ -593,6 +593,164 @@ body,
   flex: none;
 }
 
+.joc-profile {
+  position: relative;
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: #fbfcfe;
+}
+
+.joc-profile__bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  overflow: hidden;
+}
+
+.joc-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.joc-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.joc-switch__track {
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: #d1d5db;
+  position: relative;
+  transition: background 0.15s ease;
+}
+
+.joc-switch__track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.15s ease;
+}
+
+.joc-switch input:checked + .joc-switch__track {
+  background: #34c759;
+}
+
+.joc-switch input:checked + .joc-switch__track::after {
+  transform: translateX(12px);
+}
+
+.joc-switch__text {
+  font: 600 10px/1 "Avenir Next", "Segoe UI", sans-serif;
+  color: var(--muted);
+}
+
+.joc-profile__toggle,
+.joc-profile__use,
+.joc-profile__alt {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 999px;
+  font: 600 11px/1.2 "Avenir Next", "Segoe UI", sans-serif;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.joc-profile__toggle.is-open,
+.joc-profile__use {
+  background: #0b1020;
+  border-color: #0b1020;
+  color: #fff;
+}
+
+.joc-profile__hint {
+  font: 11px/1.2 "Avenir Next", "Segoe UI", sans-serif;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.joc-profile__list {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% + 4px);
+  z-index: 20;
+  max-height: 148px;
+  overflow: auto;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(11, 16, 32, 0.12);
+  padding: 4px;
+}
+
+.joc-profile__row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.joc-profile__fact {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 5px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.joc-profile__fact:hover {
+  background: #f2f3f6;
+}
+
+.joc-profile__fact-label {
+  font: 600 10px/1.2 "Avenir Next", "Segoe UI", sans-serif;
+  color: var(--muted);
+}
+
+.joc-profile__fact-value {
+  font: 12px/1.3 "Avenir Next", "Segoe UI", sans-serif;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.joc-profile__forget {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 6px;
+  font-size: 14px;
+}
+
 .joc-footer {
   border-top: 1px solid var(--line);
 }

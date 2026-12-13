@@ -19,6 +19,7 @@
   const HOST_ATTR = 'data-jocument-form-copilot'
   const BADGE_HOST_ID = 'jocument-form-copilot-host'
   const PANEL_HOST_ID = 'jocument-form-copilot-panel'
+  const AUTOFILL_HOST_ID = 'jocument-padder-autofill'
   const PHONE_CUES = /\b(phone|mobile|cell|fax|tel)\b/i
   const EMAIL_CUES = /\b(e-?mail|email\s*address|emailaddress|user_?email)\b/i
   const EMAIL_HOST =
@@ -236,8 +237,6 @@
     }
   }
 
-  const QUESTION_ITEM_SEL =
-    '[role="listitem"], .freebirdFormviewerViewItemsItemItem, [class*="QuestionItem"]'
   const QUESTION_HEADING_SEL =
     '[role="heading"], .freebirdFormviewerComponentsQuestionBaseTitle, [class*="QuestionTitle"]'
 
@@ -274,33 +273,225 @@
     return (extra.length ? `${title} ${extra.join(' ')}` : title).slice(0, 1000)
   }
 
-  function googleFormsQuestionTitle(el) {
-    // Walk outward until the heading's question item contains this field.
-    // "Other" text boxes sit in a nested option row with no heading of their
-    // own; a short walk used to stop there and fall back to "Answer".
-    // Long prompts are kept whole — an 80-character cap did the same.
+  /** Nearest heading before this field, when the prompt isn't a previous sibling. */
+  function headingBesideField(el) {
+    const root = document.body
+    if (!root) return ''
+    let chosen = null
+    for (const q of root.querySelectorAll(QUESTION_HEADING_SEL)) {
+      if (q.contains(el) || q.closest?.(`[${HOST_ATTR}]`)) continue
+      if (q.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) chosen = q
+    }
+    if (!chosen) return ''
+    const t = headingPrompt(chosen)
+    if (!t || isEditorChromeText(t)) return ''
+    return t
+  }
+
+  function isEditorChromeText(text) {
+    const t = String(text || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!t) return true
+    if (/press alt\/opt\+f10|keyboard shortcuts/i.test(t)) return true
+    if (/^rich text editor\.?$/i.test(t)) return true
+    if (/^your answer$/i.test(t)) return true
+    if (/^min:\s*\d+/i.test(t)) return true
+    if (/\b\d+\s*\/\s*\d+\s*words?\b/i.test(t) && t.length < 48) return true
+    if (/please complete this required question/i.test(t) && t.length < 90) return true
+    if (/^(required|optional)\*?$/i.test(t)) return true
+    if (/^(div|span|textarea|input|button|p)$/i.test(t)) return true
+    if (/^(in progress|not started|complete|completed)$/i.test(t)) return true
+    return false
+  }
+
+  function blockText(node) {
+    if (!(node instanceof Element)) return ''
+    if (node.closest?.(`[${HOST_ATTR}]`)) return ''
+    const clone = node.cloneNode(true)
+    clone
+      .querySelectorAll?.(
+        'input, textarea, select, button, script, style, svg, [contenteditable]',
+      )
+      .forEach((n) => n.remove())
+    return cleanQuestionTitle(clone.textContent)
+  }
+
+  function ownsAnotherField(node, field) {
+    if (!(node instanceof Element)) return false
+    const hits = node.querySelectorAll?.(FIELD_SEL) || []
+    for (const hit of hits) {
+      if (hit !== field && !field.contains(hit) && isEligibleField(hit)) return true
+    }
+    return false
+  }
+
+  /** Nearest text above this box. The tag name is never the question. */
+  function questionAboveField(el) {
     let node = el
-    for (let depth = 0; depth < 24 && node; depth++) {
-      node = node.parentElement
-      if (!node || node === document.body || node === document.documentElement) break
-      const headings = node.querySelectorAll?.(QUESTION_HEADING_SEL)
-      if (!headings || headings.length === 0) continue
-      for (const q of headings) {
-        if (q.contains(el)) continue
-        const owner = q.closest?.(QUESTION_ITEM_SEL)
-        if (owner && !owner.contains(el)) continue
-        const t = headingPrompt(q)
-        if (t) return t
+    for (let depth = 0; depth < 12 && node && node !== document.body; depth++) {
+      let sib = node.previousElementSibling
+      for (let i = 0; i < 6 && sib; i++) {
+        if (!ownsAnotherField(sib, el)) {
+          const raw = (sib.textContent || '').replace(/\s+/g, ' ').trim()
+          if (raw.length > 0 && raw.length <= 1500) {
+            const t = blockText(sib)
+            if (t && !isEditorChromeText(t) && t.length >= 2) return t
+          }
+        }
+        sib = sib.previousElementSibling
       }
+      node = node.parentElement
     }
     return ''
   }
 
-  function fieldLabelBase(el) {
-    // Google Forms: aria is always "Your answer"; use the question title only.
-    if (isGoogleFormsHost()) {
-      return googleFormsQuestionTitle(el) || 'Answer'
+  let aiTabName = ''
+  let aiTabNamePath = ''
+  let aiTabRequested = false
+  let aiTabRequestedPath = ''
+  let aiTabHadQuestions = false
+  let aiTabInFlight = false
+  let aiTabInFlightPath = ''
+
+  function resetAiTabNameIfPathChanged() {
+    const path = pagePathname()
+    if (aiTabNamePath && aiTabNamePath !== path) {
+      aiTabName = ''
+      aiTabNamePath = ''
     }
+    if (aiTabRequestedPath && aiTabRequestedPath !== path) {
+      aiTabRequested = false
+      aiTabHadQuestions = false
+    }
+  }
+
+  function pageFormContext() {
+    const root = document.querySelector('main, [role="main"]') || document.body
+    let heading = ''
+    for (const n of root.querySelectorAll('h1, [role="heading"]')) {
+      if (
+        n.closest?.(
+          `nav, header, footer, aside, [role="navigation"], [role="banner"], [${HOST_ATTR}]`,
+        )
+      ) {
+        continue
+      }
+      const level = n.getAttribute?.('aria-level')
+      if (n.tagName !== 'H1' && level && level !== '1') continue
+      heading = cleanQuestionTitle(n.textContent)
+      break
+    }
+    const bits = []
+    for (const n of root.querySelectorAll('h1, h2, h3, p, legend, [role="heading"]')) {
+      if (n.closest?.(`nav, header, footer, aside, [${HOST_ATTR}]`)) continue
+      const t = cleanQuestionTitle(n.textContent)
+      if (!t || t.length < 3 || isEditorChromeText(t) || bits.includes(t)) continue
+      bits.push(t)
+      if (bits.join(' ').length > 1400) break
+    }
+    const questions = collectPageFields()
+      .map((f) => f.label)
+      .filter((label) => label && label !== 'Question')
+      .slice(0, 12)
+    return {
+      documentTitle: String(document.title || '').slice(0, 200),
+      heading: heading.slice(0, 200),
+      intro: bits.join('\n').slice(0, 1600),
+      questions,
+      hostname: location.hostname || '',
+      path: location.pathname || '/',
+      fallback: heuristicPageFormName(),
+    }
+  }
+
+  function requestAiTabName() {
+    resetAiTabNameIfPathChanged()
+    const path = pagePathname()
+    if (aiTabName && aiTabNamePath === path) return
+    if (aiTabInFlight && aiTabInFlightPath === path) return
+    if (aiTabRequested && aiTabRequestedPath === path && aiTabHadQuestions) return
+    if (!listEligibleInDocument().length) return
+    aiTabRequested = true
+    aiTabRequestedPath = path
+    aiTabInFlight = true
+    aiTabInFlightPath = path
+    let context
+    try {
+      context = pageFormContext()
+    } catch {
+      aiTabRequested = false
+      aiTabInFlight = false
+      aiTabInFlightPath = ''
+      return
+    }
+    aiTabHadQuestions = context.questions.length > 0
+    const requestedPath = path
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'SUMMARIZE_FORM_TAB',
+          context,
+          hostname: location.hostname,
+          pagePath: requestedPath,
+        },
+        (resp) => {
+          void chrome.runtime.lastError
+          if (aiTabInFlightPath === requestedPath) {
+            aiTabInFlight = false
+            aiTabInFlightPath = ''
+          }
+          if (pagePathname() !== requestedPath) return
+          const title = typeof resp?.title === 'string' ? resp.title.trim() : ''
+          if (title) {
+            aiTabName = title.slice(0, 80)
+            aiTabNamePath = requestedPath
+          }
+        },
+      )
+    } catch {
+      aiTabInFlight = false
+      aiTabInFlightPath = ''
+    }
+  }
+
+  /** Page heading, then the document title. Same steps on every site. */
+  function heuristicPageFormName() {
+    const root = document.querySelector('main, [role="main"]') || document.body
+    let h1 = null
+    for (const n of root.querySelectorAll('h1, [role="heading"]')) {
+      if (n.closest?.(`nav, header, footer, aside, [role="navigation"], [role="banner"], [${HOST_ATTR}]`)) {
+        continue
+      }
+      const level = n.getAttribute?.('aria-level')
+      if (n.tagName !== 'H1' && level && level !== '1') continue
+      h1 = n
+      break
+    }
+    const heading = h1 ? cleanQuestionTitle(h1.textContent) : ''
+    if (typeof pickFormName === 'function') {
+      return pickFormName({
+        heading,
+        documentTitle: document.title || '',
+        hostname: location.hostname || '',
+        path: location.pathname || '/',
+      })
+    }
+    return heading || document.title || ''
+  }
+
+  function pageFormName() {
+    resetAiTabNameIfPathChanged()
+    requestAiTabName()
+    if (aiTabName && aiTabNamePath === pagePathname()) return aiTabName
+    return heuristicPageFormName()
+  }
+
+  function fieldLabelBase(el) {
+    const above = questionAboveField(el)
+    if (above) return above
+    const fromHeading = headingBesideField(el)
+    if (fromHeading && !isEditorChromeText(fromHeading)) return fromHeading
 
     /** @type {string[]} */
     const candidates = []
@@ -347,7 +538,7 @@
     }
 
     const aria = attr(el, 'aria-label')
-    if (aria) consider(aria)
+    if (aria && !isEditorChromeText(aria)) consider(aria)
 
     let node = el.parentElement
     for (let depth = 0; depth < 4 && node; depth++) {
@@ -370,7 +561,7 @@
       if (t && t.length < 80) return t
     }
 
-    return el.tagName?.toLowerCase?.() || 'field'
+    return 'Question'
   }
 
   function fieldLabel(el) {
@@ -627,6 +818,680 @@
     }))
   }
 
+  function isNeopplyPage() {
+    try {
+      if (/neopply/i.test(location.hostname)) return true
+      if (/neopply/i.test(document.title || '')) return true
+      if (document.querySelector('img[src*="Neopply"], img[alt*="Neopply" i], img[src*="Apply-Hub"]')) {
+        return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  function readNeopplyAccessToken() {
+    try {
+      const raw = localStorage.getItem('sb-sebwzugagzamomcicutc-auth-token')
+      if (!raw) return ''
+      const parsed = JSON.parse(raw)
+      const token = parsed?.access_token || parsed?.currentSession?.access_token || ''
+      return typeof token === 'string' ? token : ''
+    } catch {
+      return ''
+    }
+  }
+
+  function syncNeopplyAccount() {
+    const accessToken = readNeopplyAccessToken()
+    if (!accessToken) return
+    try {
+      chrome.runtime.sendMessage({ type: 'IMPORT_NEOPPLY', accessToken }, () => {
+        void chrome.runtime.lastError
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function fieldValueForProfile(el) {
+    if (el instanceof HTMLSelectElement) {
+      const opt = el.selectedOptions?.[0]
+      return (opt?.textContent || el.value || '').trim()
+    }
+    return readFieldText(el).trim()
+  }
+
+  function shouldSkipProfileField(el) {
+    if (!(el instanceof Element)) return true
+    if (el.closest?.(`#${BADGE_HOST_ID}, #${PANEL_HOST_ID}`)) return true
+    if (el.hasAttribute?.(HOST_ATTR)) return true
+    if (isSearchField(el)) return true
+    if (el instanceof HTMLInputElement) {
+      const type = (el.type || 'text').toLowerCase()
+      if (
+        ['password', 'hidden', 'search', 'checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color'].includes(
+          type,
+        )
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  function observationFromField(el, source) {
+    if (shouldSkipProfileField(el)) return null
+    const value = fieldValueForProfile(el)
+    if (!value) return null
+    const label =
+      (isEligibleField(el) ? fieldLabel(el) : '') ||
+      questionTitleNear(el) ||
+      attr(el, 'aria-label') ||
+      attr(el, 'name') ||
+      attr(el, 'placeholder') ||
+      attr(el, 'autocomplete')
+    if (!label || /^your answer$/i.test(label)) return null
+    return {
+      label,
+      value,
+      kind: el instanceof HTMLSelectElement ? 'choice' : 'text',
+      options:
+        el instanceof HTMLSelectElement
+          ? [...el.options].map((opt) => (opt.textContent || opt.value || '').trim()).filter(Boolean)
+          : [],
+      selected: el instanceof HTMLSelectElement ? [value] : [],
+      hostname: location.hostname,
+      source: source || (isNeopplyPage() ? 'neopply' : 'fill'),
+      autocomplete: attr(el, 'autocomplete'),
+      name: attr(el, 'name'),
+      id: attr(el, 'id'),
+      placeholder: attr(el, 'placeholder'),
+      inputType: el instanceof HTMLInputElement ? el.type || '' : '',
+      fieldKey: isEligibleField(el) ? stableFieldKey(el) : '',
+    }
+  }
+
+  function questionTitleNear(el) {
+    const above = questionAboveField(el)
+    if (above) return above.slice(0, 1000)
+    const group = el.closest?.(
+      '[role="listitem"], [role="radiogroup"], [role="group"], fieldset, [class*="Question"]',
+    )
+    const heading = group?.querySelector?.(
+      '[role="heading"], legend, [class*="QuestionTitle"], [class*="question"]',
+    )
+    const text = (heading?.textContent || '').replace(/\s+/g, ' ').trim()
+    return text.slice(0, 220)
+  }
+
+  function optionLabel(el) {
+    const aria = attr(el, 'aria-label')
+    if (aria && !/^your answer$/i.test(aria)) return aria
+    const parentLabel = el.closest?.('label')
+    if (parentLabel) {
+      const clone = parentLabel.cloneNode(true)
+      clone.querySelectorAll?.('input, textarea, select, button')?.forEach((n) => n.remove())
+      const text = (clone.textContent || '').replace(/\s+/g, ' ').trim()
+      if (text) return text.slice(0, 120)
+    }
+    if (el.id) {
+      try {
+        const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`)
+        const text = (lab?.textContent || '').replace(/\s+/g, ' ').trim()
+        if (text) return text.slice(0, 120)
+      } catch {
+        /* ignore */
+      }
+    }
+    const nearby = (el.parentElement?.textContent || '').replace(/\s+/g, ' ').trim()
+    return nearby.slice(0, 120)
+  }
+
+  function isChoiceSelected(el) {
+    if (el instanceof HTMLInputElement) return el.checked
+    return attr(el, 'aria-checked') === 'true'
+  }
+
+  function choiceControls() {
+    return [
+      ...document.querySelectorAll(
+        'input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"]',
+      ),
+    ].filter((el) => {
+      if (!(el instanceof Element)) return false
+      if (el.closest?.(`#${BADGE_HOST_ID}, #${PANEL_HOST_ID}`)) return false
+      if (el instanceof HTMLInputElement && el.disabled) return false
+      return true
+    })
+  }
+
+  function choiceGroups() {
+    const groups = new Map()
+    for (const el of choiceControls()) {
+      const root =
+        el.closest?.(
+          '[role="listitem"], [role="radiogroup"], [role="group"], fieldset, [class*="Question"]',
+        ) || el.parentElement
+      if (!root) continue
+      const list = groups.get(root) || []
+      list.push(el)
+      groups.set(root, list)
+    }
+    return [...groups.entries()].map(([root, controls]) => {
+      const question =
+        questionTitleNear(controls[0]) ||
+        attr(root, 'aria-label') ||
+        (root.querySelector?.('[role="heading"], legend')?.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      const options = controls.map((el) => ({
+        el,
+        label: optionLabel(el),
+        selected: isChoiceSelected(el),
+      }))
+      const selected = options.filter((opt) => opt.selected && opt.label).map((opt) => opt.label)
+      const kind = controls.some(
+        (el) =>
+          (el instanceof HTMLInputElement && el.type === 'radio') || attr(el, 'role') === 'radio',
+      )
+        ? 'choice'
+        : 'checkbox'
+      return { question: question.slice(0, 220), kind, options, selected }
+    })
+  }
+
+  function harvestChoiceSnapshots() {
+    return choiceGroups()
+      .filter((group) => group.question && group.selected.length > 0)
+      .map((group) => {
+        const otherInput = otherInputNear(group.options[0]?.el)
+        const otherText = otherInput ? readFieldText(otherInput).trim() : ''
+        const otherSelected = group.options.some(
+          (opt) => opt.selected && /^other\b/i.test(normalizeChoice(opt.label)),
+        )
+        const selected = group.selected.map((label) => {
+          if (otherSelected && otherText && /^other\b/i.test(normalizeChoice(label))) return otherText
+          return label
+        })
+        return {
+          label: group.question,
+          question: group.question,
+          value: selected.join(', '),
+          kind: group.kind,
+          options: group.options.map((opt) => opt.label).filter(Boolean),
+          selected,
+          hostname: location.hostname,
+          source: isNeopplyPage() ? 'neopply' : 'fill',
+        }
+      })
+  }
+
+  function normalizeChoice(text) {
+    return String(text || '')
+      .toLowerCase()
+      .replace(/[^\w\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  function questionsLookClose(left, right) {
+    const a = normalizeChoice(left)
+    const b = normalizeChoice(right)
+    if (!a || !b) return false
+    if (a === b) return true
+    const aw = new Set(a.split(' ').filter((w) => w.length > 2))
+    const bw = b.split(' ').filter((w) => w.length > 2)
+    if (aw.size === 0 || bw.length === 0) return false
+    const shared = bw.filter((w) => aw.has(w)).length
+    return shared >= Math.min(aw.size, bw.length) && shared >= 2
+  }
+
+  function selectChoice(el) {
+    if (isChoiceSelected(el)) return
+    if (el instanceof HTMLElement) el.click()
+  }
+
+  function applyKnownChoices(profile) {
+    const answers = Array.isArray(profile?.answers) ? profile.answers : []
+    const stored = answers.filter(
+      (row) => row && (row.kind === 'checkbox' || row.kind === 'choice') && Array.isArray(row.selected),
+    )
+    if (stored.length === 0) return
+    for (const group of choiceGroups()) {
+      if (!group.question) continue
+      // Leave a group alone once the person has already chosen something.
+      if (group.selected.length > 0) continue
+      const match = stored.find((row) => questionsLookClose(group.question, row.label || row.question))
+      if (!match) continue
+      const known = new Set((match.selected || []).map(normalizeChoice).filter(Boolean))
+      for (const option of group.options) {
+        const key = normalizeChoice(option.label)
+        if (!key || !known.has(key)) continue
+        selectChoice(option.el)
+      }
+    }
+  }
+
+  function harvestNeopplyStorage() {
+    if (!isNeopplyPage()) return []
+    const out = []
+    const push = (label, value, slot) => {
+      const text = String(value || '').trim()
+      if (!text) return
+      out.push({
+        label,
+        value: text,
+        slot,
+        hostname: location.hostname,
+        source: 'neopply',
+      })
+    }
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) || ''
+        if (!/^app:.+:answers$/.test(key)) continue
+        let parsed = null
+        try {
+          parsed = JSON.parse(localStorage.getItem(key) || '')
+        } catch {
+          parsed = null
+        }
+        const profile = parsed?.profile || parsed?.answers?.profile
+        if (!profile || typeof profile !== 'object') continue
+        const full =
+          profile.full_name ||
+          [profile.given_name, profile.family_name].filter(Boolean).join(' ')
+        push('Full name', full, 'full_name')
+        push('First name', profile.given_name, 'given_name')
+        push('Last name', profile.family_name, 'family_name')
+        push('Email', profile.email, 'email')
+        push('Phone', profile.phone_number, 'phone')
+        push('Date of birth', profile.date_of_birth, 'date_of_birth')
+        push('Sex', profile.sex, 'sex')
+        push('Street', profile.address_line1, 'address_line1')
+        push('Address line 2', profile.address_line2, 'address_line2')
+        push('City', profile.address_city, 'address_city')
+        push('State', profile.address_state, 'address_state')
+        push('ZIP', profile.address_postal_code, 'address_postal_code')
+        push('Country', profile.address_country, 'address_country')
+        push('Personal statement', profile.personal_statement, 'personal_statement')
+        push(
+          'Parent / guardian',
+          profile.parent_guardian_name ||
+            [profile.parent_guardian_first_name, profile.parent_guardian_last_name]
+              .filter(Boolean)
+              .join(' '),
+          'parent_guardian_name',
+        )
+        push('Parent email', profile.parent_guardian_email, 'parent_guardian_email')
+        push('Parent phone', profile.parent_guardian_phone, 'parent_guardian_phone')
+        push(
+          'Emergency contact',
+          profile.emergency_contact_name ||
+            [profile.emergency_contact_first_name, profile.emergency_contact_last_name]
+              .filter(Boolean)
+              .join(' '),
+          'emergency_contact_name',
+        )
+        push('Emergency phone', profile.emergency_contact_phone, 'emergency_contact_phone')
+      }
+    } catch {
+      /* ignore */
+    }
+    return out
+  }
+
+  let profileHarvestTimer = null
+  function harvestApplicantProfile() {
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_ANSWER_TRACKING' }, (state) => {
+        if (chrome.runtime.lastError || state?.trackingEnabled === false) return
+        const fields = []
+        const nodes = document.querySelectorAll('input, textarea, select')
+        for (const el of nodes) {
+          const obs = observationFromField(el)
+          if (!obs) continue
+          if (userEditedFields.has(el)) obs.corrected = true
+          fields.push(obs)
+        }
+        fields.push(...harvestChoiceSnapshots(), ...harvestNeopplyStorage())
+        if (fields.length === 0) return
+        chrome.runtime.sendMessage(
+          { type: 'REMEMBER_APPLICANT_FIELDS', fields: fields.slice(0, 120) },
+          () => {
+            void chrome.runtime.lastError
+          },
+        )
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function isOtherChoiceInput(el) {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false
+    if (el instanceof HTMLInputElement) {
+      const type = (el.type || 'text').toLowerCase()
+      if (!['text', '', 'search'].includes(type)) return false
+    }
+    let node = el.parentElement
+    for (let depth = 0; depth < 5 && node; depth++) {
+      const controls = node.querySelectorAll(
+        'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]',
+      )
+      if (controls.length > 1) return false
+      const labelText = (node.textContent || '').replace(/\s+/g, ' ').trim()
+      if (/^other\b/i.test(labelText) && controls.length <= 1) return true
+      node = node.parentElement
+    }
+    return false
+  }
+
+  function choiceResemblesOption(answer, option) {
+    const norm = (text) =>
+      String(text || '')
+        .toLowerCase()
+        .replace(/[^\w\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    const a = norm(answer)
+    const b = norm(option)
+    if (!a || !b || /^other\b/.test(b)) return false
+    if (a === b) return true
+    const shorter = a.length <= b.length ? a : b
+    const longer = a.length <= b.length ? b : a
+    return shorter.length >= 4 && longer.startsWith(shorter)
+  }
+
+  function otherInputNear(el) {
+    const root =
+      el?.closest?.('[role="listitem"], [role="radiogroup"], [role="group"], fieldset') ||
+      el?.parentElement
+    if (!root) return null
+    return [...root.querySelectorAll('input, textarea')].find((input) => isOtherChoiceInput(input)) || null
+  }
+
+  function clearOtherIfOptionMatches(group) {
+    const input = otherInputNear(group.options[0]?.el)
+    if (!input) return
+    const current = readFieldText(input).trim()
+    if (!current) return
+    const hit = group.options.find(
+      (opt) => !/^other\b/i.test(normalizeChoice(opt.label)) && choiceResemblesOption(current, opt.label),
+    )
+    if (!hit) return
+    writeFieldText(input, '', false)
+    if (!isChoiceSelected(hit.el)) {
+      selectChoice(hit.el)
+      autofilledChoices.set(hit.el, normalizeChoice(hit.label))
+    }
+  }
+
+  function collectAutofillRequest() {
+    const textFields = []
+    const textEls = []
+    for (const el of listEligibleInDocument()) {
+      const current = readFieldText(el).trim()
+      if (current) continue
+      textEls.push(el)
+      textFields.push({
+        label: fieldLabel(el),
+        autocomplete: attr(el, 'autocomplete'),
+        name: attr(el, 'name'),
+        inputType: el instanceof HTMLInputElement ? el.type || '' : '',
+        current: '',
+        otherChoice: isOtherChoiceInput(el),
+      })
+    }
+    const groups = choiceGroups().filter((group) => group.selected.length === 0)
+    return {
+      textEls,
+      textFields,
+      groups,
+      choices: groups.map((group) => ({
+        question: group.question,
+        kind: group.kind,
+        options: group.options.map((opt) => opt.label),
+        selected: [],
+      })),
+    }
+  }
+
+  function autofillWithPadder() {
+    if (window !== window.top) return Promise.resolve({ ok: false, skipped: true, filled: 0 })
+    const request = collectAutofillRequest()
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'PLAN_FORM_AUTOFILL',
+            texts: request.textFields,
+            choices: request.choices,
+          },
+          (plan) => {
+            if (chrome.runtime.lastError || !plan?.ok) {
+              resolve({ ok: false, filled: 0 })
+              return
+            }
+            let filled = 0
+            for (const item of plan.texts || []) {
+              const el = request.textEls[item.index]
+              if (!el || typeof item.value !== 'string' || !item.value.trim()) continue
+              if (readFieldText(el).trim()) continue
+              writeFieldText(el, item.value, isEmailField(el))
+              autofilledFields.set(el, item.value.trim())
+              filled += 1
+            }
+            const wanted = new Set(
+              (plan.choices || []).flatMap((group) =>
+                (group.options || []).map((label) => normalizeChoice(label)),
+              ),
+            )
+            for (const item of plan.choices || []) {
+              const group = request.groups[item.index]
+              if (!group) continue
+              const picks = new Set((item.options || []).map(normalizeChoice))
+              for (const option of group.options) {
+                const key = normalizeChoice(option.label)
+                if (!key || !picks.has(key) || !wanted.has(key)) continue
+                if (isChoiceSelected(option.el)) continue
+                selectChoice(option.el)
+                autofilledChoices.set(option.el, key)
+                filled += 1
+              }
+              const otherText = typeof item.otherText === 'string' ? item.otherText.trim() : ''
+              const otherInput = otherInputNear(group.options[0]?.el)
+              if (otherText && otherInput && !readFieldText(otherInput).trim()) {
+                const resembles = group.options.some(
+                  (opt) =>
+                    !/^other\b/i.test(normalizeChoice(opt.label)) &&
+                    choiceResemblesOption(otherText, opt.label),
+                )
+                if (!resembles) {
+                  writeFieldText(otherInput, otherText, false)
+                  autofilledFields.set(otherInput, otherText)
+                  filled += 1
+                }
+              }
+            }
+            for (const group of choiceGroups()) clearOtherIfOptionMatches(group)
+            refreshClearAutofillButton()
+            resolve({ ok: true, filled, clearable: autofilledFields.size + autofilledChoices.size })
+          },
+        )
+      } catch {
+        resolve({ ok: false, filled: 0 })
+      }
+    })
+  }
+
+  function refreshClearAutofillButton() {
+    if (!clearAutofillButton) return
+    clearAutofillButton.hidden = autofilledFields.size === 0
+  }
+
+  function emptyTextControl(el) {
+    if (!(el instanceof HTMLElement)) return
+    el.focus()
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      const proto =
+        el instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+      if (setter) setter.call(el, '')
+      else el.value = ''
+      el.dispatchEvent(
+        new InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'deleteContentBackward',
+          data: null,
+        }),
+      )
+      el.dispatchEvent(
+        new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }),
+      )
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+      el.blur()
+      return
+    }
+    if (el.isContentEditable || attr(el, 'role').toLowerCase() === 'textbox') {
+      const selection = window.getSelection()
+      if (selection) {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        selection.removeAllRanges()
+        selection.addRange(range)
+        try {
+          document.execCommand('delete')
+        } catch {
+          /* ignore */
+        }
+      }
+      if ((el.textContent || '').replace(/\u00a0/g, ' ').trim()) {
+        el.textContent = ''
+        el.dispatchEvent(
+          new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }),
+        )
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+      el.blur()
+    }
+  }
+
+  function clearPadderAutofill() {
+    if (window !== window.top) return { ok: false, cleared: 0 }
+    clearingAutofill = true
+    let cleared = 0
+    try {
+      for (const [el, value] of [...autofilledFields.entries()]) {
+        if (!(el instanceof Element) || !el.isConnected) {
+          autofilledFields.delete(el)
+          continue
+        }
+        if (readFieldText(el).trim() !== String(value || '').trim()) {
+          autofilledFields.delete(el)
+          continue
+        }
+        emptyTextControl(el)
+        userEditedFields.add(el)
+        autofilledFields.delete(el)
+        cleared += 1
+      }
+    } finally {
+      clearingAutofill = false
+    }
+    refreshClearAutofillButton()
+    return { ok: true, cleared }
+  }
+
+  function ensureAutofillButton() {
+    if (window !== window.top || isEditorDocumentPage()) return
+    const hasForm = isDedicatedFormHost() || choiceGroups().length > 0
+    if (!hasForm) return
+    let host = document.getElementById(AUTOFILL_HOST_ID)
+    if (!host) {
+      host = document.createElement('div')
+      host.id = AUTOFILL_HOST_ID
+      host.setAttribute(HOST_ATTR, '1')
+      host.style.cssText =
+        'position:fixed;z-index:2147483646;right:20px;bottom:20px;pointer-events:auto;'
+      const shadow = host.attachShadow({ mode: 'closed' })
+      const style = document.createElement('style')
+      style.textContent = `
+        .stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+        button {
+          border: 0;
+          border-radius: 999px;
+          background: #0b1020;
+          color: #fff;
+          font: 600 13px/1 "Avenir Next", "Segoe UI", system-ui, sans-serif;
+          padding: 10px 14px;
+          cursor: pointer;
+          box-shadow: 0 8px 22px rgba(11, 16, 32, 0.28);
+        }
+        button.quiet {
+          background: #fff;
+          color: #0b1020;
+          border: 1px solid #e3e5ea;
+          box-shadow: 0 6px 16px rgba(11, 16, 32, 0.12);
+        }
+        button:hover { filter: brightness(1.08); }
+        button:disabled { opacity: 0.6; cursor: default; }
+      `
+      const stack = document.createElement('div')
+      stack.className = 'stack'
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = 'Autofill with Padder'
+      button.addEventListener('click', () => {
+        button.disabled = true
+        const label = button.textContent
+        void autofillWithPadder().then((result) => {
+          button.textContent =
+            result?.filled > 0
+              ? `Filled ${result.filled}`
+              : 'Nothing saved for these questions'
+          window.setTimeout(() => {
+            button.textContent = label
+            button.disabled = false
+          }, 1800)
+        })
+      })
+      const clearButton = document.createElement('button')
+      clearButton.type = 'button'
+      clearButton.className = 'quiet'
+      clearButton.textContent = 'Clear Padder autofill'
+      clearButton.hidden = true
+      clearButton.addEventListener('click', () => {
+        clearButton.disabled = true
+        void Promise.resolve(clearPadderAutofill()).then((result) => {
+          clearButton.disabled = false
+          clearButton.textContent =
+            result?.cleared > 0
+              ? `Cleared ${result.cleared} text field${result.cleared === 1 ? '' : 's'}`
+              : 'Nothing to clear'
+          window.setTimeout(() => {
+            clearButton.textContent = 'Clear Padder autofill'
+          }, 1600)
+        })
+      })
+      clearAutofillButton = clearButton
+      stack.append(button, clearButton)
+      shadow.append(style, stack)
+      refreshClearAutofillButton()
+      ;(document.documentElement || document.body).appendChild(host)
+    }
+  }
+
+  function scheduleProfileHarvest() {
+    if (profileHarvestTimer) clearTimeout(profileHarvestTimer)
+    profileHarvestTimer = setTimeout(harvestApplicantProfile, 600)
+  }
+
   function resolveFieldFromEventTarget(t) {
     if (!(t instanceof Element)) return null
     if (isEligibleField(t)) return t
@@ -668,12 +1533,50 @@
     return ''
   }
 
+  /** Common App (and other CKEditor 5 hosts). The editable is not the saved value. */
+  function isCkEditorField(el) {
+    if (!(el instanceof Element)) return false
+    if (el.closest?.('ca-ckeditor, .ck-editor')) return true
+    return el.classList?.contains('ck-editor__editable') === true
+  }
+
+  function plainToParagraphHtml(value) {
+    const lines = String(value).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+    return lines
+      .map((line) => {
+        const escaped = line
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+        return `<p>${escaped || '<br>'}</p>`
+      })
+      .join('')
+  }
+
+  /**
+   * CKEditor 5 ignores innerHTML. setData lives on the page-world instance,
+   * which this isolated script cannot see, so the page script does the write.
+   * Returns true when that write landed.
+   */
+  function writeCkEditor(el, value) {
+    // An empty paragraph still counts as "no answer" on Common App. Clear the model.
+    const html = String(value).length ? plainToParagraphHtml(value) : ''
+    el.setAttribute('data-padder-html', html)
+    el.removeAttribute('data-padder-wrote')
+    el.dispatchEvent(
+      new CustomEvent('padder-write-host-field', { bubbles: true, composed: true }),
+    )
+    const wrote = el.getAttribute('data-padder-wrote')
+    el.removeAttribute('data-padder-html')
+    el.removeAttribute('data-padder-wrote')
+    if (wrote !== '1') {
+      console.warn('[padder] CKEditor did not take the answer — reload this tab')
+    }
+    return wrote === '1'
+  }
+
   function writeFieldText(el, text, isEmail) {
     const value = isEmail ? String(text).replace(/\s+/g, ' ').trim() : String(text)
-    if (el instanceof HTMLElement && !isEmail) {
-      el.style.lineHeight = '1.5'
-      el.style.whiteSpace = 'pre-wrap'
-    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       const proto =
         el instanceof HTMLTextAreaElement
@@ -684,29 +1587,34 @@
       else el.value = value
       el.dispatchEvent(new Event('input', { bubbles: true }))
       el.dispatchEvent(
-        new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }),
+        new InputEvent('input', {
+          bubbles: true,
+          inputType: value ? 'insertText' : 'deleteContentBackward',
+          data: value || null,
+        }),
       )
       el.dispatchEvent(new Event('change', { bubbles: true }))
+      if (!value && document.activeElement === el) el.blur()
       return
     }
-    if (el instanceof HTMLElement) {
-      const html = value
-        .split('\n')
-        .map((line) => {
-          const escaped = line
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-          return `<p style="margin:0;line-height:1.5">${escaped || '<br>'}</p>`
-        })
-        .join('')
-      el.innerHTML = html || '<p><br></p>'
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-      el.dispatchEvent(
-        new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }),
-      )
-      el.dispatchEvent(new Event('change', { bubbles: true }))
+    if (!(el instanceof HTMLElement)) return
+    // Setting innerHTML here wipes CKEditor's view and still leaves the
+    // Angular answer empty, so the word count stays 0.
+    if (isCkEditorField(el)) return writeCkEditor(el, value)
+    if (!isEmail) {
+      el.style.lineHeight = '1.5'
+      el.style.whiteSpace = 'pre-wrap'
     }
+    const html = plainToParagraphHtml(value).replace(
+      /<p>/g,
+      '<p style="margin:0;line-height:1.5">',
+    )
+    el.innerHTML = html || '<p><br></p>'
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }),
+    )
+    el.dispatchEvent(new Event('change', { bubbles: true }))
   }
 
   function ensureBadgeHost() {
@@ -1362,9 +2270,12 @@
         hostname: location.hostname,
         pagePath: pagePathname(),
         pageUrl: location.href,
-        pageTitle: document.title || '',
+        pageTitle: pageFormName(),
         fieldIndex: fieldIndexOnPage(field),
         initialText: readFieldText(field),
+        autocomplete: attr(field, 'autocomplete'),
+        fieldName: attr(field, 'name'),
+        inputType: field instanceof HTMLInputElement ? field.type || '' : '',
         // Typed in the form box since the last document apply — open on that.
         preferFormText: userEditedFields.has(field),
         pageFields: collectPageFields(),
@@ -1424,6 +2335,7 @@
       if (!panelTarget) return
       // Field is covered — still write so Done/reload stay correct
       writeFieldText(panelTarget.field, text, panelTarget.isEmail)
+      rememberUserCorrection(panelTarget.field)
       void persistDraft(panelTarget, text)
     }, 200)
   }
@@ -1445,6 +2357,78 @@
 
   /** Fields the user changed in the form box. Document pulls must not overwrite these. */
   const userEditedFields = new WeakSet()
+  /** Values this page session wrote with Autofill, so they can be cleared later. */
+  const autofilledFields = new Map()
+  const autofilledChoices = new Map()
+  let clearAutofillButton = null
+  let clearingAutofill = false
+  let correctionTimer = null
+
+  function choiceObservationFor(target) {
+    if (!(target instanceof Element)) return null
+    const control =
+      target.closest?.('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"]') ||
+      target
+    for (const group of choiceGroups()) {
+      if (!group.options.some((opt) => opt.el === control)) continue
+      if (!group.question) return null
+      return {
+        label: group.question,
+        question: group.question,
+        value: group.selected.join(', '),
+        kind: group.kind,
+        options: group.options.map((opt) => opt.label).filter(Boolean),
+        selected: group.selected,
+        hostname: location.hostname,
+        source: 'fill',
+        corrected: true,
+      }
+    }
+    return null
+  }
+
+  function rememberUserCorrection(target) {
+    if (clearingAutofill) return
+    try {
+      const choice = choiceObservationFor(target)
+      if (choice) {
+        if (!choice.value) {
+          chrome.runtime.sendMessage(
+            { type: 'FORGET_APPLICANT_LABEL', label: choice.label },
+            () => {
+              void chrome.runtime.lastError
+            },
+          )
+          return
+        }
+        chrome.runtime.sendMessage({ type: 'REMEMBER_APPLICANT_FIELDS', fields: [choice] }, () => {
+          void chrome.runtime.lastError
+        })
+        return
+      }
+      const field = resolveFieldFromEventTarget(target)
+      if (!field || shouldSkipProfileField(field)) return
+      const obs = observationFromField(field, 'fill')
+      if (!obs) return
+      const stamp = autofilledFields.get(field)
+      if (stamp && obs.value === stamp && !userEditedFields.has(field)) return
+      if (stamp && obs.value !== stamp) {
+        autofilledFields.delete(field)
+        refreshClearAutofillButton()
+      }
+      obs.corrected = true
+      chrome.runtime.sendMessage({ type: 'REMEMBER_APPLICANT_FIELDS', fields: [obs] }, () => {
+        void chrome.runtime.lastError
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function scheduleUserCorrection(target) {
+    if (correctionTimer) clearTimeout(correctionTimer)
+    correctionTimer = setTimeout(() => rememberUserCorrection(target), 400)
+  }
   /** Last text we wrote from the document, so a later edit can flow in again once they match. */
   const lastDocApplied = new WeakMap()
   let docPullInFlight = false
@@ -1548,7 +2532,10 @@
     if (data.type === 'JOCUMENT_FORM_APPLY') {
       if (!panelTarget) return
       const text = typeof data.text === 'string' ? data.text : ''
-      writeFieldText(panelTarget.field, text, panelTarget.isEmail)
+      const wrote = writeFieldText(panelTarget.field, text, panelTarget.isEmail)
+      // CKEditor rejected the write. Leave the panel up so the draft stays on screen.
+      if (wrote === false) return
+      rememberUserCorrection(panelTarget.field)
       // Done pushed this to the document, so the box matches the doc again.
       userEditedFields.delete(panelTarget.field)
       lastDocApplied.set(panelTarget.field, text)
@@ -1596,6 +2583,32 @@
     (ev) => {
       if (!ev.isTrusted) return
       noteUserEdit(ev.target)
+      scheduleUserCorrection(ev.target)
+      scheduleProfileHarvest()
+    },
+    true,
+  )
+
+  document.addEventListener(
+    'change',
+    (ev) => {
+      if (ev.isTrusted) rememberUserCorrection(ev.target)
+      scheduleProfileHarvest()
+    },
+    true,
+  )
+
+  document.addEventListener(
+    'blur',
+    (ev) => {
+      const t = ev.target
+      if (!(t instanceof Element)) return
+      if (t.matches?.('input, textarea, select, [role="checkbox"], [role="radio"]')) {
+        if (userEditedFields.has(resolveFieldFromEventTarget(t)) || autofilledFields.has(resolveFieldFromEventTarget(t))) {
+          rememberUserCorrection(t)
+        }
+        scheduleProfileHarvest()
+      }
     },
     true,
   )
@@ -1641,6 +2654,7 @@
 
   const mo = new MutationObserver(() => {
     restoreDrafts()
+    ensureAutofillButton()
     if (panelTarget) return
     const ae = document.activeElement
     const field = resolveFieldFromEventTarget(ae)
@@ -1653,9 +2667,30 @@
   }
 
   // Initial restore (after SPA paint), then keep boxes on the latest document.
+  setTimeout(requestAiTabName, 1400)
+  setTimeout(requestAiTabName, 3200)
+  let lastSeenPath = pagePathname()
+  setInterval(() => {
+    const path = pagePathname()
+    if (path === lastSeenPath) return
+    lastSeenPath = path
+    resetAiTabNameIfPathChanged()
+    setTimeout(requestAiTabName, 800)
+    setTimeout(requestAiTabName, 2200)
+  }, 400)
+  window.addEventListener('popstate', () => {
+    resetAiTabNameIfPathChanged()
+    setTimeout(requestAiTabName, 800)
+  })
   setTimeout(restoreDrafts, 300)
   setTimeout(restoreDrafts, 1200)
   setTimeout(restoreDrafts, 3000)
+  setTimeout(ensureAutofillButton, 400)
+  setTimeout(ensureAutofillButton, 1600)
+  setTimeout(harvestApplicantProfile, 900)
+  setTimeout(harvestApplicantProfile, 2800)
+  setTimeout(syncNeopplyAccount, 700)
+  setTimeout(syncNeopplyAccount, 2400)
   setTimeout(pullDocIntoFields, 800)
   setTimeout(pullDocIntoFields, 2500)
   setInterval(pullDocIntoFields, 4000)
@@ -1670,6 +2705,20 @@
         href: location.href,
         frame: window === window.top ? 'top' : 'iframe',
       })
+      return true
+    }
+    if (msg?.type === 'SYNC_NEOPPLY') {
+      sendResponse({ accessToken: readNeopplyAccessToken() })
+      return true
+    }
+    if (msg?.type === 'AUTOFILL_WITH_PADDER') {
+      if (window !== window.top) return false
+      void autofillWithPadder().then((result) => sendResponse(result))
+      return true
+    }
+    if (msg?.type === 'CLEAR_PADDER_AUTOFILL') {
+      if (window !== window.top) return false
+      void Promise.resolve(clearPadderAutofill()).then((result) => sendResponse(result))
       return true
     }
     return false

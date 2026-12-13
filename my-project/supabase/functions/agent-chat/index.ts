@@ -45,7 +45,11 @@ Guidelines:
 - Do not use markdown answer fences. Edits belong in the draft via suggest_change.
 - Ask a clarifying question when the request is ambiguous.`
 
-function formatFormFieldContext(label?: string, text?: string): string {
+function formatFormFieldContext(
+  label?: string,
+  text?: string,
+  profileFacts?: string,
+): string {
   const parts: string[] = []
   if (typeof label === 'string' && label.trim()) {
     parts.push(`[FIELD LABEL]\n${label.trim()}`)
@@ -54,6 +58,11 @@ function formatFormFieldContext(label?: string, text?: string): string {
   const draft =
     typeof text === 'string' && text.trim() ? text.trim().slice(0, 500) : '(empty)'
   parts.push(`[FIELD DRAFT PREVIEW]\n${draft}`)
+  if (typeof profileFacts === 'string' && profileFacts.trim()) {
+    parts.push(
+      `[APPLICANT PROFILE — reuse these facts when the question asks for the same thing]\n${profileFacts.trim().slice(0, 2500)}`,
+    )
+  }
   return `\n\n${parts.join('\n\n')}`
 }
 
@@ -172,6 +181,7 @@ serve(async (req) => {
     formCopilot?: boolean
     formFieldLabel?: string
     formFieldText?: string
+    formProfileFacts?: string
     documentId?: string
   }
   try {
@@ -226,7 +236,11 @@ serve(async (req) => {
 
   const system = formCopilot
     ? FORM_COPILOT_SYSTEM_PROMPT +
-      formatFormFieldContext(body.formFieldLabel, body.formFieldText)
+      formatFormFieldContext(
+        body.formFieldLabel,
+        body.formFieldText,
+        body.formProfileFacts,
+      )
     : withoutTools
       ? LITE_SYSTEM_PROMPT
       : SYSTEM_PROMPT + formatContext(body.context) + personalization
