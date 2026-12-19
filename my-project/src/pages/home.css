@@ -7389,3 +7389,112 @@
     margin-top: 108px;
   }
 }
+
+@media (max-width: 640px) {
+  .home-nav {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px 12px;
+    padding: 10px 16px;
+  }
+
+  .home-nav__start {
+    display: contents;
+  }
+
+  .home-brand {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .home-nav__links {
+    grid-column: 2;
+    grid-row: 1;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+
+  .home-nav__links a:not(.home-btn) {
+    font-size: 13px;
+  }
+
+  .home-nav__links .home-btn {
+    width: auto;
+    min-height: 40px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  .home-product-tabs--nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .home-product-tab {
+    flex: 1 0 auto;
+    min-height: 36px;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
+  .home-hero--mascot {
+    padding-top: 20px;
+    padding-bottom: 40px;
+  }
+
+  .home-hero__mascot {
+    width: min(168px, 46vw);
+  }
+
+  .home-hero h1,
+  .home-hero__title,
+  .home-hero__pair .home-hero__title,
+  .home-hero__title.home-hero__title--static {
+    font-size: clamp(28px, 8.2vw, 36px);
+  }
+
+  .home-hero__actions,
+  .home-hero__pair .home-hero__actions {
+    width: 100%;
+  }
+
+  .home-btn--chrome {
+    width: 100%;
+    justify-content: center;
+    padding: 13px 16px;
+    font-size: 15px;
+  }
+
+  .home-feature {
+    padding-top: 44px;
+    padding-bottom: 44px;
+  }
+
+  .story-window {
+    height: 460px;
+  }
+
+  .schools-onboard__card {
+    padding: 22px 16px;
+  }
+
+  .schools-onboard__actions .home-btn {
+    width: 100%;
+  }
+
+  .home-footer {
+    padding: 24px 16px 40px;
+  }
+
+  .home-footer__links a,
+  .home-footer__links .home-footer__link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

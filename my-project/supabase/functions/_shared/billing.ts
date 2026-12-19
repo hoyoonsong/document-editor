@@ -1,11 +1,12 @@
 import Stripe from 'https://esm.sh/stripe@14.21.0?target=deno'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
+import { stripeEnv } from './stripeEnv.ts'
 
 export type PaidPlan = 'plus' | 'premium' | 'max'
 
 export function envPriceIds(names: string[]): string[] {
   return names
-    .map((name) => Deno.env.get(name))
+    .map((name) => stripeEnv(name))
     .filter((value): value is string => Boolean(value))
 }
 

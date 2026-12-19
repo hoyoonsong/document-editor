@@ -339,6 +339,7 @@ export function PricingPage() {
       >
         <div className="home-band__inner">
           <h2 id="pricing-compare-title">Compare plans</h2>
+          <p className="pricing-compare__hint">Swipe sideways to see every plan.</p>
           <div className="pricing-table-wrap">
             <table className="pricing-table">
               <thead>

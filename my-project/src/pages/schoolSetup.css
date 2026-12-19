@@ -153,7 +153,20 @@
 }
 
 @media (max-width: 640px) {
+  .school-setup__hero {
+    padding: 28px 16px 8px;
+  }
+
+  .school-setup__panel {
+    padding: 8px 16px 48px;
+  }
+
   .school-roster__grid {
     grid-template-columns: 1fr;
+  }
+
+  .school-setup__saved li {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }

@@ -250,6 +250,13 @@
   letter-spacing: -0.04em;
 }
 
+.pricing-compare__hint {
+  display: none;
+  margin: -8px 0 12px;
+  color: #5c6370;
+  font-size: 13px;
+}
+
 .pricing-table-wrap {
   overflow-x: auto;
   border: 1px solid #e3e5ea;
@@ -345,5 +352,85 @@
 
   .pricing-card--featured {
     order: -1;
+  }
+}
+
+@media (max-width: 640px) {
+  .pricing-hero {
+    padding-top: 28px;
+    padding-bottom: 8px;
+  }
+
+  .pricing-hero h1 {
+    font-size: clamp(30px, 8.6vw, 40px);
+  }
+
+  .pricing-hero__sub {
+    font-size: 15px;
+  }
+
+  .pricing-plans {
+    padding-top: 20px;
+    padding-bottom: 40px;
+  }
+
+  .pricing-interval {
+    width: calc(100% - 32px);
+    max-width: 360px;
+  }
+
+  .pricing-interval button {
+    flex: 1;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+
+  .pricing-card {
+    padding: 20px 18px 18px;
+    border-radius: 20px;
+  }
+
+  .pricing-card__price {
+    font-size: 36px;
+  }
+
+  .pricing-notice,
+  .pricing-error {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .pricing-compare,
+  .pricing-faq {
+    padding-bottom: 48px;
+  }
+
+  .pricing-faq__list > div {
+    padding: 16px;
+  }
+
+  .pricing-table-wrap {
+    border-radius: 16px;
+  }
+
+  .pricing-compare__hint {
+    display: block;
+  }
+
+  .pricing-table {
+    min-width: 640px;
+  }
+
+  .pricing-table th,
+  .pricing-table td {
+    padding: 12px 10px;
+    font-size: 13px;
+  }
+
+  .pricing-table th:first-child,
+  .pricing-table td:first-child {
+    min-width: 132px;
+    max-width: 148px;
   }
 }

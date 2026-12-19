@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
 import Stripe from 'https://esm.sh/stripe@14.21.0?target=deno'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
 import { corsJson, corsOptions } from '../_shared/cors.ts'
+import { stripeSecretKey } from '../_shared/stripeEnv.ts'
 import {
   applyPersonalSubscription,
   planFromMetadata,
@@ -12,7 +13,7 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') return corsOptions()
 
   try {
-    const stripeKey = Deno.env.get('STRIPE_SECRET_KEY')
+    const stripeKey = stripeSecretKey()
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 

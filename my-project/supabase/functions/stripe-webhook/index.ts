@@ -11,6 +11,7 @@ import {
   subscriptionIdFromInvoice,
   subscriptionIsInactive,
 } from '../_shared/billing.ts'
+import { stripeSecretKey, stripeWebhookSecret } from '../_shared/stripeEnv.ts'
 
 async function syncPersonalSubscription(
   admin: ReturnType<typeof createClient>,
@@ -38,8 +39,8 @@ async function syncPersonalSubscription(
 }
 
 serve(async (req) => {
-  const stripeKey = Deno.env.get('STRIPE_SECRET_KEY')
-  const webhookSecret = Deno.env.get('STRIPE_WEBHOOK_SECRET')
+  const stripeKey = stripeSecretKey()
+  const webhookSecret = stripeWebhookSecret()
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 

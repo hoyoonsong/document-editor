@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Padder — Paste Source & Form Copilot",
+  "name": "Padder",
   "version": "0.3.60",
   "action": {
     "default_title": "Padder",
@@ -17,7 +17,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "description": "Paste-source tracking for the AI report, plus a form-field copilot that opens a rich-text editor and saves to Padder.",
+  "description": "A smarter document editor that goes wherever you write. From online applications to everyday assignments.",
   "permissions": ["storage", "tabs", "scripting", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": {

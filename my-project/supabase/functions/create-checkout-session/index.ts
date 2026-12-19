@@ -3,6 +3,7 @@ import Stripe from 'https://esm.sh/stripe@14.21.0?target=deno'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
 import { corsJson, corsOptions } from '../_shared/cors.ts'
 import { publicSiteUrl } from '../_shared/site.ts'
+import { stripeEnv, stripeSecretKey } from '../_shared/stripeEnv.ts'
 
 type PaidPlan = 'plus' | 'premium' | 'max'
 type BillingInterval = 'month' | 'year'
@@ -10,17 +11,17 @@ type BillingInterval = 'month' | 'year'
 function priceIdForPlan(plan: PaidPlan, interval: BillingInterval): string | undefined {
   if (plan === 'plus') {
     return interval === 'year'
-      ? Deno.env.get('STRIPE_PRICE_PLUS_YEARLY_ID')
-      : Deno.env.get('STRIPE_PRICE_PLUS_ID')
+      ? stripeEnv('STRIPE_PRICE_PLUS_YEARLY_ID')
+      : stripeEnv('STRIPE_PRICE_PLUS_ID')
   }
   if (plan === 'max') {
     return interval === 'year'
-      ? Deno.env.get('STRIPE_PRICE_MAX_YEARLY_ID')
-      : Deno.env.get('STRIPE_PRICE_MAX_ID')
+      ? stripeEnv('STRIPE_PRICE_MAX_YEARLY_ID')
+      : stripeEnv('STRIPE_PRICE_MAX_ID')
   }
   return interval === 'year'
-    ? Deno.env.get('STRIPE_PRICE_PREMIUM_YEARLY_ID')
-    : (Deno.env.get('STRIPE_PRICE_PREMIUM_ID') ?? Deno.env.get('STRIPE_PRICE_ID'))
+    ? stripeEnv('STRIPE_PRICE_PREMIUM_YEARLY_ID')
+    : (stripeEnv('STRIPE_PRICE_PREMIUM_ID') ?? stripeEnv('STRIPE_PRICE_ID'))
 }
 
 function parsePlan(value: unknown): PaidPlan | null {
@@ -36,7 +37,7 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') return corsOptions()
 
   try {
-    const stripeKey = Deno.env.get('STRIPE_SECRET_KEY')
+    const stripeKey = stripeSecretKey()
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 

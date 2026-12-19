@@ -4533,8 +4533,9 @@
 
 @media (max-width: 720px) {
   .lander-topbar {
-    align-items: flex-start;
-    flex-direction: column;
+    align-items: center;
+    flex-direction: row;
+    flex-wrap: wrap;
     gap: 12px;
   }
 
@@ -4572,6 +4573,39 @@
 
   .lander-trash-link {
     width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .lander-topbar {
+    padding: 12px 16px;
+  }
+
+  .lander-hero {
+    padding: 36px 16px 40px;
+  }
+
+  .lander-hero__title {
+    font-size: clamp(32px, 10vw, 44px);
+  }
+
+  .lander-section {
+    padding: 28px 16px 20px;
+  }
+
+  .login-main {
+    margin: 24px 16px 32px;
+    padding: 24px 20px;
+  }
+
+  .login-main h1 {
+    font-size: 28px;
+  }
+
+  .login-main .lander-btn {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
   }
 }
 
