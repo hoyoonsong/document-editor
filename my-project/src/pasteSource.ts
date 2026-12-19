@@ -204,6 +204,40 @@ export function friendlySiteLabel(url: string): string {
   }
 }
 
+/** Chat / generative-AI hosts — highlighted more strongly on the AI report. */
+const AI_ASSIST_HOST_SUFFIXES = [
+  'chatgpt.com',
+  'chat.openai.com',
+  'claude.ai',
+  'gemini.google.com',
+  'bard.google.com',
+  'copilot.microsoft.com',
+  'perplexity.ai',
+  'poe.com',
+  'character.ai',
+  'meta.ai',
+  'grok.x.ai',
+  'x.ai',
+  'chat.deepseek.com',
+  'deepseek.com',
+  'pi.ai',
+  'phind.com',
+  'you.com',
+  'chat.mistral.ai',
+]
+
+export function isAiAssistSourceUrl(url: string | null | undefined): boolean {
+  if (!url) return false
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '').toLowerCase()
+    return AI_ASSIST_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`),
+    )
+  } catch {
+    return false
+  }
+}
+
 export function normalizeUrl(raw: string): string {
   return raw.trim().replace(/&amp;/gi, '&')
 }

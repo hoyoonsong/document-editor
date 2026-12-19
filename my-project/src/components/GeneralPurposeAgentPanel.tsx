@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useChat } from '@ai-sdk/react'
 import {
-  AgentComposer,
   AgentSuggestionChip,
   type AgentMessage,
   type DocxEditorRef,
@@ -31,8 +30,10 @@ import {
 } from '../lib/agentInteractions'
 import { AiUsageMeter } from './AiUsageMeter'
 import { AgentChatLogWithAttachments } from './AgentChatLogWithAttachments'
+import { AgentPasteComposer } from './AgentPasteComposer'
 import { supabase } from '../lib/supabaseClient'
 import {
+  formatAttachmentLabel,
   formatMessageWithAttachments,
 } from '../lib/attachmentLabel'
 
@@ -250,6 +251,8 @@ export function GeneralPurposeAgentPanel({
     },
     onToolCall: ({ toolCall }) => {
       if (withoutToolsRef.current) return
+      // Server-executed tools (e.g. fetch_url) already have results in the stream.
+      if (toolCall.toolName === 'fetch_url') return
       const result = executeToolCall(
         toolCall.toolName,
         (toolCall.input ?? {}) as Record<string, unknown>,
@@ -501,6 +504,23 @@ export function GeneralPurposeAgentPanel({
     [chat, documentId, userId, workspaceTabId, input, isLoading, syncAllSessions, withoutTools, agentQuota, onQuotaExceeded, attachments, onAttachmentsChange],
   )
 
+  const attachPastedText = useCallback(
+    (text: string) => {
+      const excerpt = text.trim()
+      if (!excerpt) return
+      if (attachments.some((a) => a.text === excerpt)) return
+      onAttachmentsChange([
+        ...attachments,
+        {
+          id: crypto.randomUUID(),
+          text: excerpt,
+          label: formatAttachmentLabel(excerpt),
+        },
+      ])
+    },
+    [attachments, onAttachmentsChange],
+  )
+
   const error = chat.error ? chat.error.message : null
 
   return (
@@ -578,10 +598,12 @@ export function GeneralPurposeAgentPanel({
             ))}
           </div>
         ) : null}
-        <AgentComposer
+        <AgentPasteComposer
           value={input}
           onChange={setInput}
           onSubmit={() => sendMessage()}
+          onAttachPaste={attachPastedText}
+          canSend={Boolean(input.trim() || attachments.length > 0)}
           disabled={isLoading || !historyLoaded}
           placeholder="Ask the agent…"
           footnote="Saved to your account — only new messages call the AI."

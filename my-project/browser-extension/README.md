@@ -27,7 +27,7 @@ Two features in one Manifest V3 package:
 3. An **expanded panel** opens under the question (question stays visible) — not a full-screen modal.
 4. As you type we mirror into the form field and save a draft. **Reload the form** and empty fields refill from that draft.
 5. **Agent** opens a Cursor-style AI sidebar beside the panel. Edits use the same `suggest_change` tracked-change flow as Jocument (red strikethrough / green underline, Accept all / Reject all). **Done** closes the panel. **Open doc** opens the cloud document in Jocument.
-6. As fields are filled, Padder keeps a compact applicant profile (name, email, and similar answers), including details already filled on Neopply. A **Use …** chip appears when the current question matches something saved earlier. **Profile** opens the saved list without taking over the editor.
+6. As fields are filled, Padder keeps a compact applicant profile (name, email, and similar answers), including details already filled on Neopply.
 
 ## Auth (cloud save)
 

@@ -2,14 +2,37 @@ import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
 import {
   convertToModelMessages,
+  jsonSchema,
   stepCountIs,
   streamText,
+  tool,
 } from 'npm:ai@6'
 import { openai } from 'npm:@ai-sdk/openai@3'
 import { getAiSdkTools } from 'npm:@eigenpal/docx-editor-agents@0.5.0/ai-sdk/server'
 import { corsJson, corsOptions } from '../_shared/cors.ts'
+import { fetchUrlAsText } from '../_shared/fetchUrl.ts'
 
-const tools = getAiSdkTools()
+const fetchUrlTool = tool({
+  description:
+    'Fetch a public http(s) webpage or text URL and return readable content. Use whenever the user shares a link or asks you to look at / read a website — do not claim you cannot access the web.',
+  inputSchema: jsonSchema<{ url: string }>({
+    type: 'object',
+    properties: {
+      url: {
+        type: 'string',
+        description: 'Full http or https URL to fetch',
+      },
+    },
+    required: ['url'],
+    additionalProperties: false,
+  }),
+  execute: async ({ url }) => fetchUrlAsText(url),
+})
+
+const tools = {
+  ...getAiSdkTools(),
+  fetch_url: fetchUrlTool,
+}
 
 const SYSTEM_PROMPT = `You are a general-purpose writing assistant inside a document editor (similar to Cursor's agent). You help users think, draft, revise, and review their documents.
 
@@ -17,14 +40,21 @@ Capabilities (via tools):
 - Read and search the document
 - Add margin comments anchored to specific phrases
 - Suggest tracked changes when the user wants edits applied in the doc
+- fetch_url — read a public webpage the user links or asks you to look at
 - Understand where the user's cursor/selection is via CONTEXT
+
+Grounding (do not ask the user to paste these):
+- When the user says "this", "the text", "my writing", or similar, they mean the document content — prefer the current selection from CONTEXT when present, otherwise call read_document.
+- When they say "the prompt", "the question", "the assignment", or "how well this answers the prompt", they mean the Assignment / task in PERSONALIZATION (if present). Do not ask them to restate it.
+- Only ask for missing text or a prompt when CONTEXT/PERSONALIZATION truly lack it after tools.
+- When the user shares a URL or asks you to look at a page, call fetch_url. Never say you cannot access websites.
 
 Guidelines:
 - Call read_document when you need structure or content you do not already have.
 - Prefer short, actionable replies. Use tools instead of guessing document text.
 - For comments, use add_comment with paraId and a short search phrase so markers land on the right words.
 - Only use suggest_change when the user clearly wants text replaced in the document.
-- Ask a clarifying question when the request is ambiguous.
+- Ask a clarifying question only when the request is ambiguous for a reason other than missing document text or the assignment prompt.
 
 You will receive a CONTEXT block with selection/page hints — use it when relevant.`
 
@@ -37,13 +67,20 @@ const FORM_COPILOT_SYSTEM_PROMPT = `You are a writing assistant in a Cursor-styl
 Capabilities (via tools):
 - read_document / find_text / read_selection — inspect the field draft (paragraphs tagged with paraId)
 - suggest_change — propose tracked edits the user sees inline (red strikethrough = deletion, green underline = insertion). They Accept / Reject each edit in the editor.
+- fetch_url — read a public webpage the user links or asks you to look at
+
+Grounding (critical — never ask the user to paste these):
+- "The prompt" / "the question" / "what it's asking" = [THE PROMPT] below (the form field question). If PERSONALIZATION also has an Assignment / task, treat that as extra document-level brief; the field prompt still wins for "does this answer the prompt?".
+- "This" / "the text" / "my answer" / "what I wrote" = [THE TEXT] below (their current draft in the editor). Call read_document if you need the full current draft or paraIds.
+- Evaluate, critique, or revise against that prompt and text immediately. Do not reply asking them to provide the text or the prompt.
+- When the user shares a URL or asks you to look at a page, call fetch_url first, then weave useful facts into the draft via suggest_change. Never say you cannot access websites.
 
 Guidelines:
 - Call read_document before editing so you have current paraIds and text.
 - Prefer several small suggest_change calls over one giant whole-field rewrite.
 - Never paste the full revised field into chat. One short sentence max (e.g. "Suggested a warmer opening.").
 - Do not use markdown answer fences. Edits belong in the draft via suggest_change.
-- Ask a clarifying question when the request is ambiguous.`
+- Ask a clarifying question only when the request is ambiguous for a reason other than missing field text or the form prompt.`
 
 function formatFormFieldContext(
   label?: string,
@@ -52,12 +89,16 @@ function formatFormFieldContext(
 ): string {
   const parts: string[] = []
   if (typeof label === 'string' && label.trim()) {
-    parts.push(`[FIELD LABEL]\n${label.trim()}`)
+    parts.push(
+      `[THE PROMPT — form question the user is answering]\n${label.trim()}`,
+    )
   }
-  // Draft is also available via read_document; include a short hint for orientation.
+  // Draft is also available via read_document; include enough for critique without a tool call.
   const draft =
-    typeof text === 'string' && text.trim() ? text.trim().slice(0, 500) : '(empty)'
-  parts.push(`[FIELD DRAFT PREVIEW]\n${draft}`)
+    typeof text === 'string' && text.trim()
+      ? text.trim().slice(0, 4000)
+      : '(empty)'
+  parts.push(`[THE TEXT — current field draft]\n${draft}`)
   if (typeof profileFacts === 'string' && profileFacts.trim()) {
     parts.push(
       `[APPLICANT PROFILE — reuse these facts when the question asks for the same thing]\n${profileFacts.trim().slice(0, 2500)}`,
@@ -86,20 +127,39 @@ function formatContext(ctx: Record<string, unknown> | undefined): string {
   return lines.length > 0 ? `\n\n[CONTEXT]\n${lines.join('\n')}` : ''
 }
 
+function canUseWritingStyleMemory(profile: {
+  subscription_tier?: string | null
+  organization_id?: string | null
+} | null): boolean {
+  if (profile?.organization_id) return true
+  const tier = profile?.subscription_tier
+  return tier === 'max' || tier === 'enterprise'
+}
+
 async function formatPersonalization(
   userClient: ReturnType<typeof createClient>,
   documentId: string | undefined,
+  userId: string,
 ): Promise<string> {
   if (!documentId) return ''
 
-  const { data: docRow } = await userClient
-    .from('documents')
-    .select('autofill_context_prompt, autofill_style_sample_id')
-    .eq('id', documentId)
-    .maybeSingle()
+  const [{ data: docRow }, { data: profileRow }] = await Promise.all([
+    userClient
+      .from('documents')
+      .select('autofill_context_prompt, autofill_style_sample_id')
+      .eq('id', documentId)
+      .maybeSingle(),
+    userClient
+      .from('profiles')
+      .select('subscription_tier, organization_id')
+      .eq('id', userId)
+      .maybeSingle(),
+  ])
 
   const taskPrompt = docRow?.autofill_context_prompt?.trim() ?? ''
-  const sampleId = docRow?.autofill_style_sample_id as string | null | undefined
+  const sampleId = canUseWritingStyleMemory(profileRow)
+    ? (docRow?.autofill_style_sample_id as string | null | undefined)
+    : null
 
   let sampleBlock = ''
   if (sampleId) {
@@ -230,8 +290,8 @@ serve(async (req) => {
   const modelId = Deno.env.get('OPENAI_MODEL') ?? 'gpt-4o-mini'
 
   const personalization =
-    useDocTools && !formCopilot
-      ? await formatPersonalization(userClient, body.documentId)
+    useDocTools
+      ? await formatPersonalization(userClient, body.documentId, user.id)
       : ''
 
   const system = formCopilot
@@ -240,7 +300,8 @@ serve(async (req) => {
         body.formFieldLabel,
         body.formFieldText,
         body.formProfileFacts,
-      )
+      ) +
+      personalization
     : withoutTools
       ? LITE_SYSTEM_PROMPT
       : SYSTEM_PROMPT + formatContext(body.context) + personalization

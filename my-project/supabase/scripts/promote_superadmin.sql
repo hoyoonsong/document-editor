@@ -5,7 +5,10 @@
 
 UPDATE public.profiles
 SET role = 'superadmin'
-WHERE email = 'you@example.com';
+WHERE lower(email) IN (
+  'hoyoonsong06@gmail.com',
+  'hoyoon@stanford.edu'
+);
 
 -- Verify:
 -- SELECT id, email, role FROM public.profiles WHERE role = 'superadmin';

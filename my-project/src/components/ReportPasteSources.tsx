@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import {
   friendlySiteLabel,
+  isAiAssistSourceUrl,
   sourceFromFlaggedEvent,
   type FlaggedEventSourceRow,
 } from '../pasteSource'
@@ -17,6 +18,7 @@ type SourceEntry = {
   label: string
   count: number
   lastAt: string
+  ai: boolean
 }
 
 export function ReportPasteSources({
@@ -44,12 +46,14 @@ export function ReportPasteSources({
           label: friendlySiteLabel(url),
           count: 1,
           lastAt: ev.created_at,
+          ai: isAiAssistSourceUrl(url),
         })
       }
     }
-    return [...map.values()].sort(
-      (a, b) => new Date(b.lastAt).getTime() - new Date(a.lastAt).getTime(),
-    )
+    return [...map.values()].sort((a, b) => {
+      if (a.ai !== b.ai) return a.ai ? -1 : 1
+      return new Date(b.lastAt).getTime() - new Date(a.lastAt).getTime()
+    })
   }, [activeSourceUrls, events])
 
   if (sources.length === 0) return null
@@ -58,13 +62,18 @@ export function ReportPasteSources({
     <aside className="report-paste-sources" aria-label="Paste sources">
       <h2 className="report-paste-sources__title">Paste sources</h2>
       <p className="report-paste-sources__hint">
-        Hover red text in the document for the source label; click to open the page.
+        Red marks AI chat sources; amber marks other external pastes. Hover
+        highlighted text for the label; click to open the page.
       </p>
       <ul className="report-paste-sources__list">
         {sources.map((s) => (
           <li key={s.url}>
             <a
-              className="report-paste-sources__link"
+              className={`report-paste-sources__link${
+                s.ai
+                  ? ' report-paste-sources__link--ai'
+                  : ' report-paste-sources__link--external'
+              }`}
               href={s.url}
               target="_blank"
               rel="noreferrer noopener"
@@ -74,6 +83,7 @@ export function ReportPasteSources({
             </a>
             <span className="report-paste-sources__meta">
               {s.count} paste{s.count === 1 ? '' : 's'}
+              {s.ai ? ' · AI' : ''}
             </span>
           </li>
         ))}

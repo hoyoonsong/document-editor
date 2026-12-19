@@ -24,6 +24,7 @@ type SessionHandoff = {
   email?: string | null
   displayName?: string | null
   userId?: string | null
+  subscriptionTier?: 'free' | 'plus' | 'premium' | 'max' | 'enterprise' | null
   featurePermissions?: FeaturePermissions | null
 }
 
@@ -46,6 +47,7 @@ export function pushSessionToExtension(session: SessionHandoff | null): void {
     email: session.email ?? null,
     displayName: session.displayName ?? null,
     userId: session.userId ?? null,
+    subscriptionTier: session.subscriptionTier ?? null,
     featurePermissions: session.featurePermissions ?? null,
     supabaseUrl,
     anonKey,

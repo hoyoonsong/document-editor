@@ -10,7 +10,7 @@ export async function suggestTitleFromExcerpt(
   const sample = excerpt.replace(/\s+/g, ' ').trim().slice(0, MAX_EXCERPT)
   if (sample.length < 40) return null
 
-  const modelId = process.env.GROQ_AUTOFILL_MODEL ?? 'llama-3.3-70b-versatile'
+  const modelId = process.env.GROQ_AUTOFILL_MODEL ?? 'openai/gpt-oss-120b'
   const groq = createGroq({ apiKey: groqApiKey })
 
   try {
@@ -19,8 +19,14 @@ export async function suggestTitleFromExcerpt(
       system: `You name documents. Given a writing excerpt, return ONLY a short, specific title (3–8 words).
 No quotes, no punctuation at the end, no "Title:" prefix. Use title case when appropriate.`,
       prompt: `Excerpt:\n\n${sample}`,
-      maxOutputTokens: 24,
+      maxOutputTokens: 80,
       temperature: 0.4,
+      providerOptions: {
+        groq: {
+          reasoningEffort: 'low',
+          reasoningFormat: 'hidden',
+        },
+      },
     })
     const title = sanitizeSuggestedTitle(result.text)
     return title.length >= 3 ? title : null

@@ -79,7 +79,7 @@ export function ReportAutofillActivity({
     documentTabs.find((tab) => tab.id === activeTabId)?.label ?? 'this tab'
 
   if (!loaded) {
-    return <p className="report-autofill-activity__loading">Loading autofill activity…</p>
+    return <p className="report-autofill-activity__loading">Loading auto complete activity…</p>
   }
 
   if (activeEvents.length === 0) {

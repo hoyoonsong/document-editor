@@ -2975,7 +2975,8 @@ export function DocxEditorApp({ cloudDocumentId }: DocxEditorAppProps) {
       ) : null}
       <SelectionAddToAgent
         editorRef={editorRef}
-        enabled={Boolean(canUseAiAgent && !trashedAt)}
+        enabled={Boolean(!trashedAt)}
+        agentEnabled={Boolean(canUseAiAgent && !trashedAt)}
         onAdd={handleAddSelectionToAgent}
       />
       {user && cloudDocumentId ? (

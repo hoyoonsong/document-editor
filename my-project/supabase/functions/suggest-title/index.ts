@@ -19,7 +19,7 @@ async function groqSuggestTitle(apiKey: string, excerpt: string): Promise<string
   const sample = excerpt.replace(/\s+/g, ' ').trim().slice(0, MAX_EXCERPT)
   if (sample.length < 40) return null
 
-  const modelId = Deno.env.get('GROQ_AUTOFILL_MODEL') ?? 'llama-3.3-70b-versatile'
+  const modelId = Deno.env.get('GROQ_AUTOFILL_MODEL') ?? 'openai/gpt-oss-120b'
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -36,8 +36,10 @@ async function groqSuggestTitle(apiKey: string, excerpt: string): Promise<string
         },
         { role: 'user', content: `Excerpt:\n\n${sample}` },
       ],
-      max_tokens: 24,
+      max_tokens: 80,
       temperature: 0.4,
+      reasoning_effort: 'low',
+      reasoning_format: 'hidden',
     }),
   })
   if (!res.ok) {

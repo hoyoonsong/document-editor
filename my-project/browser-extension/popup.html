@@ -5,183 +5,210 @@
     <title>Padder</title>
     <style>
       body {
-        font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+        font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
         margin: 0;
-        padding: 14px;
-        min-width: 320px;
-        max-width: 380px;
+        padding: 0;
+        width: 340px;
         color: #0b1020;
         background: #f6f7f9;
+      }
+      .shell {
+        padding: 12px 12px 12px;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
       }
       .brand {
         display: flex;
         align-items: center;
         gap: 8px;
-        margin: 0 0 12px;
+        min-width: 0;
       }
       .brand img {
-        width: 28px;
-        height: 28px;
+        width: 26px;
+        height: 26px;
         object-fit: contain;
+        flex: none;
       }
       h1 {
-        font-size: 16px;
+        font-size: 15px;
         font-weight: 700;
         letter-spacing: -0.03em;
         margin: 0;
       }
-      h2 {
-        font-size: 11px;
-        margin: 14px 0 6px;
-        color: #6b7280;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        font-weight: 700;
+      .account {
+        position: relative;
+        flex: none;
       }
-      .hint {
-        color: #5c6370;
-        margin: 0 0 8px;
+      .avatar {
+        width: 30px;
+        height: 30px;
+        border: none;
+        border-radius: 50%;
+        background: #000828;
+        color: #fff;
         font-size: 12px;
-      }
-      button {
-        width: 100%;
-        padding: 8px 12px;
-        margin-bottom: 8px;
-        border: 1px solid #e3e5ea;
-        border-radius: 999px;
-        background: #fff;
-        color: #0b1020;
+        font-weight: 700;
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+      }
+      .avatar:hover,
+      .avatar[aria-expanded="true"] {
+        box-shadow: 0 0 0 3px #e7eaf0;
+      }
+      .avatar.is-guest {
+        background: #9ca3af;
+      }
+      .menu {
+        position: absolute;
+        right: 0;
+        top: calc(100% + 8px);
+        min-width: 220px;
+        padding: 6px;
+        background: #fff;
+        border: 1px solid #ececef;
+        border-radius: 14px;
+        box-shadow: 0 16px 40px rgba(20, 20, 30, 0.14);
+        z-index: 20;
+        display: none;
+        flex-direction: column;
+      }
+      .menu.is-open {
+        display: flex;
+      }
+      .who {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 8px 10px 10px;
+        border-bottom: 1px solid #f0f1f4;
+        margin-bottom: 4px;
+      }
+      .who strong {
         font-size: 13px;
         font-weight: 600;
+        color: #1c1d21;
       }
-      button:hover {
-        background: #f2f3f6;
+      .who span {
+        font-size: 12px;
+        color: #6b7280;
+        word-break: break-all;
       }
-      button.primary {
-        background: #0b1020;
-        color: #fff;
-        border-color: #0b1020;
-      }
-      button.primary:hover {
-        background: #000;
-      }
-      input[type='url'] {
+      .menu button,
+      .menu a {
+        display: block;
         width: 100%;
         box-sizing: border-box;
-        padding: 8px 10px;
-        margin-bottom: 6px;
-        border: 1px solid #e3e5ea;
-        border-radius: 10px;
-        font-size: 12px;
-        color: #0b1020;
-        background: #fff;
-      }
-      input[type='url']:focus {
-        outline: none;
-        border-color: #0050f8;
-        box-shadow: 0 0 0 3px rgba(0, 80, 248, 0.14);
-      }
-      .row {
-        display: flex;
-        gap: 6px;
-      }
-      .row button {
-        width: auto;
-        flex: none;
-        margin-bottom: 6px;
-      }
-      .row input {
-        flex: 1;
-      }
-      ul {
+        text-align: left;
+        padding: 9px 10px;
         margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      li {
-        padding: 8px 0;
-        border-top: 1px solid #eee;
-      }
-      .host {
+        border: none;
+        border-radius: 10px;
+        background: transparent;
+        color: #1c1d21;
+        font: inherit;
+        font-size: 13px;
         font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
       }
-      .url {
-        color: #555;
-        word-break: break-all;
-        font-size: 11px;
+      .menu button:hover,
+      .menu a:hover {
+        background: #f2f3f6;
       }
-      .empty {
-        color: #888;
+      .menu button.danger {
+        color: #b3261e;
       }
-      .warn {
-        background: #f3f6ff;
-        border: 1px solid #d5def8;
-        border-radius: 12px;
-        padding: 8px 10px;
+      .tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+        padding: 3px;
         margin-bottom: 10px;
+        background: #e8eaef;
+        border-radius: 10px;
+      }
+      .tabs button {
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: #5c6370;
+        font: inherit;
         font-size: 12px;
+        font-weight: 700;
+        padding: 7px 8px;
+        cursor: pointer;
+      }
+      .tabs button.is-active {
+        background: #fff;
         color: #0b1020;
+        box-shadow: 0 1px 3px rgba(11, 16, 32, 0.08);
       }
-      .status {
-        font-size: 11px;
-        color: #666;
-        margin-bottom: 8px;
+      .panel[hidden] {
+        display: none !important;
       }
-      .auth {
+      .card {
         background: #fff;
         border: 1px solid #e6e7eb;
-        border-radius: 16px;
-        padding: 12px;
-        margin-bottom: 12px;
-        box-shadow: 0 10px 28px rgba(11, 16, 32, 0.05);
+        border-radius: 12px;
+        padding: 10px;
+        margin-bottom: 8px;
+        box-shadow: 0 8px 20px rgba(11, 16, 32, 0.04);
       }
-      .ok {
-        color: #1a7f37;
-        font-weight: 600;
-      }
-      .off {
-        color: #9a3412;
-        font-weight: 600;
-      }
-      .perms {
-        margin-top: 8px;
-        padding-top: 8px;
-        border-top: 1px solid #e6e2da;
-        font-size: 12px;
-      }
-      .perms ul {
-        margin: 4px 0 0;
-      }
-      .perms li {
-        border: none;
-        padding: 2px 0;
-      }
-      details.advanced {
-        margin-top: 8px;
-        font-size: 12px;
-        color: #555;
-      }
-      .track-row {
+      .card-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        background: #fff;
-        border: 1px solid #e6e7eb;
-        border-radius: 14px;
-        padding: 10px 12px;
-        margin: 0 0 10px;
       }
-      .track-row span {
+      .card-label {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+      }
+      .card-label strong {
         font-size: 12px;
+        font-weight: 650;
+      }
+      .card-label span,
+      .muted {
+        font-size: 11px;
+        color: #6b7280;
+      }
+      .status-dot {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
         font-weight: 600;
-        line-height: 1.3;
+        color: #1a7f37;
+      }
+      .status-dot::before {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #34c759;
+        flex: none;
+      }
+      .status-dot.is-off {
+        color: #9a3412;
+      }
+      .status-dot.is-off::before {
+        background: #f97316;
       }
       .switch {
         position: relative;
-        width: 42px;
-        height: 26px;
+        width: 40px;
+        height: 24px;
         flex: none;
       }
       .switch input {
@@ -195,12 +222,13 @@
         background: #d1d5db;
         border-radius: 999px;
         transition: background 0.15s ease;
+        cursor: pointer;
       }
       .switch i::after {
-        content: '';
+        content: "";
         position: absolute;
-        width: 22px;
-        height: 22px;
+        width: 20px;
+        height: 20px;
         left: 2px;
         top: 2px;
         background: #fff;
@@ -214,116 +242,520 @@
       .switch input:checked + i::after {
         transform: translateX(16px);
       }
-      .from-neopply {
-        color: #1a7f37;
+      .plan-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .plan-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .plan-head strong {
+        font-size: 12px;
+        font-weight: 650;
+      }
+      .plan-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: #eef2ff;
+        color: #1e3a8a;
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: capitalize;
+      }
+      .plan-badge.is-premium {
+        background: #ecfdf5;
+        color: #065f46;
+      }
+      .link-btn {
+        border: none;
+        background: none;
+        color: #0050f8;
+        font: inherit;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        padding: 0;
+        margin: 0;
+        width: auto;
+        flex: none;
+      }
+      .link-btn:hover {
+        text-decoration: underline;
+      }
+      .usage {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid #f0f1f4;
+      }
+      .usage-row__label {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11px;
+        color: #5c6370;
+        margin-bottom: 3px;
+      }
+      .usage-bar {
+        height: 5px;
+        border-radius: 999px;
+        background: #eef0f4;
+        overflow: hidden;
+      }
+      .usage-bar i {
+        display: block;
+        height: 100%;
+        background: #0b1020;
+        border-radius: inherit;
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-top: 2px;
+      }
+      button.action {
+        width: 100%;
+        padding: 8px 10px;
+        margin: 0;
+        border: 1px solid #e3e5ea;
+        border-radius: 10px;
+        background: #fff;
+        color: #0b1020;
+        cursor: pointer;
+        font-size: 12px;
         font-weight: 600;
       }
-      .history-scroll {
-        max-height: 220px;
-        overflow-y: auto;
-        border: 1px solid #e6e7eb;
-        border-radius: 12px;
+      button.action:hover {
+        background: #f2f3f6;
+      }
+      button.action.primary {
+        background: #0b1020;
+        color: #fff;
+        border-color: #0b1020;
+      }
+      button.action.primary:hover {
+        background: #000;
+      }
+      button.action:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .hint {
+        color: #5c6370;
+        margin: 0 0 6px;
+        font-size: 11px;
+      }
+      .status {
+        font-size: 11px;
+        color: #666;
+        margin: 6px 0 0;
+        min-height: 1.1em;
+      }
+      .guest {
+        text-align: left;
+      }
+      .guest p {
+        margin: 0 0 10px;
+        color: #5c6370;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      details.advanced {
+        margin-top: 2px;
+        font-size: 11px;
+        color: #555;
+      }
+      details.advanced summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: #6b7280;
+      }
+      input[type="url"] {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 9px;
+        margin: 6px 0;
+        border: 1px solid #e3e5ea;
+        border-radius: 8px;
+        font-size: 12px;
+        color: #0b1020;
         background: #fff;
-        padding: 4px 8px 8px;
-        margin-bottom: 8px;
+      }
+      input[type="url"]:focus {
+        outline: none;
+        border-color: #0050f8;
+        box-shadow: 0 0 0 3px rgba(0, 80, 248, 0.14);
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+      }
+      .row button {
+        width: auto;
+        flex: none;
+        margin: 0;
+        padding: 7px 10px;
+        border: 1px solid #e3e5ea;
+        border-radius: 999px;
+        background: #fff;
+        color: #0b1020;
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .row input {
+        flex: 1;
+        margin: 0;
+      }
+      .toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #0b1020;
+      }
+      .saved-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .saved-head strong {
+        font-size: 12px;
+      }
+      .ghost {
+        border: none;
+        background: none;
+        color: #5c6370;
+        font: inherit;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        padding: 0;
+      }
+      .ghost:hover {
+        color: #0b1020;
+        text-decoration: underline;
+      }
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        margin: 0;
+        padding: 0;
+        border: 1px solid #e3e5ea;
+        border-radius: 8px;
+        background: #fff;
+        color: #5c6370;
+        cursor: pointer;
+        flex: none;
+      }
+      .icon-btn:hover {
+        color: #0b1020;
+        background: #f2f3f6;
+      }
+      .icon-btn svg {
+        width: 14px;
+        height: 14px;
+        display: block;
+      }
+      .report-link {
+        display: inline-flex;
+        margin-top: 8px;
+        font-size: 12px;
+      }
+      .report-link:disabled {
+        color: #9ca3af;
+        cursor: default;
+        text-decoration: none;
+      }
+      .saved-search {
+        display: block;
+        margin: 0 0 8px;
+      }
+      .saved-search input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 9px;
+        border: 1px solid #e3e5ea;
+        border-radius: 8px;
+        font-size: 12px;
+        color: #0b1020;
+        background: #fff;
+      }
+      .saved-search input:focus {
+        outline: none;
+        border-color: #0050f8;
+        box-shadow: 0 0 0 3px rgba(0, 80, 248, 0.14);
+      }
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+      .saved-list {
+        margin: 0;
+        padding: 0;
+        max-height: 260px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
       }
       .history-day {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-top: 8px;
-        font-size: 11px;
-        font-weight: 700;
-        color: #6b7280;
+        padding: 2px 2px 0;
       }
-      .history-day button,
-      .history-item button {
-        width: auto;
-        margin: 0;
-        padding: 2px 8px;
+      .history-day span {
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 750;
+        color: #0b1020;
       }
-      .history-item {
+      .saved-item {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        padding: 8px;
+        border: 1px solid #eef0f4;
+        border-radius: 10px;
+        background: #fafbfc;
+      }
+      .saved-item__body {
+        min-width: 0;
+        flex: 1;
+      }
+      .saved-item__meta {
+        font-size: 10px;
+        color: #8b919e;
+        margin-bottom: 3px;
+      }
+      .saved-item__q,
+      .saved-item__a {
         display: grid;
-        grid-template-columns: 64px 1fr auto;
+        grid-template-columns: 12px 1fr;
         gap: 6px;
-        align-items: start;
-        padding: 6px 0;
-        border-top: 1px solid #f0f1f4;
-      }
-      .history-time {
-        color: #6b7280;
         font-size: 11px;
-        padding-top: 1px;
+        line-height: 1.35;
+        color: #0b1020;
       }
-      .history-item .host {
-        font-size: 12px;
+      .saved-item__q {
+        margin-bottom: 2px;
+        font-weight: 650;
       }
-      .history-item .url {
-        word-break: break-word;
+      .saved-item__q span,
+      .saved-item__a span {
+        color: #8b919e;
+        font-weight: 700;
+        font-size: 10px;
       }
-      #list {
-        max-height: 110px;
-        overflow-y: auto;
+      .saved-item .ghost {
+        flex: none;
+        margin-top: 1px;
+      }
+      .empty {
+        margin: 0;
+        font-size: 11px;
+        color: #6b7280;
       }
     </style>
   </head>
   <body>
-    <div class="brand">
-      <img src="icons/icon32.png" alt="" />
-      <h1>Padder</h1>
-    </div>
-    <div class="auth" id="authBox">
-      <div id="authStatus" class="status">Checking…</div>
-      <button type="button" class="primary" id="signInBtn" hidden>Sign in to Padder</button>
-      <button type="button" id="signOutBtn" hidden>Sign out of extension</button>
-      <div id="permsBox" class="perms" hidden>
-        <div class="status" style="margin-bottom: 0">Account AI permissions</div>
-        <ul id="permsList"></ul>
-      </div>
-      <details class="advanced" id="advancedBox">
-        <summary>App URL (advanced)</summary>
-        <p class="hint">Only your Padder app — e.g. http://localhost:5176</p>
-        <div class="row">
-          <input
-            id="appOriginInput"
-            type="url"
-            placeholder="http://localhost:5176"
-            spellcheck="false"
-          />
-          <button type="button" id="saveOriginBtn">Save</button>
+    <div class="shell">
+      <div class="topbar">
+        <div class="brand">
+          <img src="icons/icon32.png" alt="" />
+          <h1>Padder</h1>
         </div>
-        <p id="originMsg" class="status"></p>
-      </details>
+        <div class="account" id="accountWrap">
+          <button
+            type="button"
+            class="avatar is-guest"
+            id="avatarBtn"
+            aria-label="Account menu"
+            aria-expanded="false"
+            hidden
+          >
+            ?
+          </button>
+          <div class="menu" id="accountMenu" role="menu">
+            <div class="who">
+              <strong id="menuName">Account</strong>
+              <span id="menuEmail"></span>
+            </div>
+            <button type="button" role="menuitem" id="menuDashboardBtn">Documents</button>
+            <button type="button" role="menuitem" id="menuSettingsBtn">Settings</button>
+            <button type="button" role="menuitem" class="danger" id="menuSignOutBtn">
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="signedOutCard" class="card guest" hidden>
+        <p>Sign in on the Padder website, then open this popup again.</p>
+        <button type="button" class="action primary" id="signInBtn">Sign in to Padder</button>
+      </div>
+
+      <div id="signedInBody" hidden>
+        <div class="tabs" role="tablist" aria-label="Padder sections">
+          <button type="button" role="tab" id="tabSettings" class="is-active" aria-selected="true">
+            Settings
+          </button>
+          <button type="button" role="tab" id="tabSaved" aria-selected="false">
+            Saved details
+          </button>
+        </div>
+
+        <div id="panelSettings" class="panel" role="tabpanel">
+          <div class="card">
+            <div class="card-row">
+              <div class="card-label">
+                <strong>This site</strong>
+                <span id="siteHost" class="muted">—</span>
+                <span id="siteStatus" class="status-dot">Checking…</span>
+              </div>
+              <label class="switch" title="Turn Padder on or off for this site">
+                <input type="checkbox" id="siteEnabledToggle" checked />
+                <i></i>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="plan-row">
+              <div class="plan-head">
+                <strong>Subscription</strong>
+                <span id="planLabel" class="plan-badge">free</span>
+              </div>
+              <button type="button" class="link-btn" id="manageSubBtn">Manage</button>
+            </div>
+            <div class="usage" id="usageBlock">
+              <div>
+                <div class="usage-row__label">
+                  <span>Autofill</span>
+                  <span id="usageAutofillLabel">—</span>
+                </div>
+                <div class="usage-bar" aria-hidden="true">
+                  <i id="usageAutofillBar" style="width: 0%"></i>
+                </div>
+              </div>
+              <div>
+                <div class="usage-row__label">
+                  <span>Agent</span>
+                  <span id="usageAgentLabel">—</span>
+                </div>
+                <div class="usage-bar" aria-hidden="true">
+                  <i id="usageAgentBar" style="width: 0%"></i>
+                </div>
+              </div>
+            </div>
+            <p id="usageStatus" class="status"></p>
+          </div>
+
+          <div class="actions">
+            <button type="button" class="action primary" id="autofillBtn">Autofill</button>
+            <button type="button" class="action" id="clearAutofillBtn">Clear autofill</button>
+          </div>
+          <button type="button" class="action" id="saveDetailsBtn" style="width: 100%; margin-top: 6px">
+            Save details from this tab
+          </button>
+          <button type="button" class="link-btn report-link" id="aiReportBtn" disabled>
+            AI report for this tab
+          </button>
+          <p id="copilotStatus" class="status"></p>
+          <p id="autofillStatus" class="status"></p>
+          <p id="saveDetailsStatus" class="status"></p>
+          <p id="reportStatus" class="status"></p>
+
+          <details class="advanced" id="advancedBox">
+            <summary>App URL (advanced)</summary>
+            <p class="hint">Only your Padder app — e.g. http://localhost:5176</p>
+            <div class="row">
+              <input
+                id="appOriginInput"
+                type="url"
+                placeholder="http://localhost:5176"
+                spellcheck="false"
+              />
+              <button type="button" id="saveOriginBtn">Save</button>
+            </div>
+            <p id="originMsg" class="status"></p>
+          </details>
+        </div>
+
+        <div id="panelSaved" class="panel" role="tabpanel" hidden>
+          <div class="card">
+            <label class="toggle-row">
+              <span>Track answers across forms</span>
+              <span class="switch">
+                <input type="checkbox" id="trackingToggle" checked />
+                <i></i>
+              </span>
+            </label>
+            <p class="hint" style="margin: 8px 0 0">
+              Use “Save details from this tab” on Settings to capture the open form once.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="saved-head">
+              <strong>Saved answers</strong>
+              <button
+                type="button"
+                class="icon-btn"
+                id="refreshSavedBtn"
+                aria-label="Refresh saved answers"
+                title="Refresh"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.3-3.55" />
+                  <path d="M13.5 2.5v3.2h-3.2" />
+                </svg>
+              </button>
+            </div>
+            <label class="saved-search">
+              <span class="visually-hidden">Search saved details</span>
+              <input
+                id="savedSearchInput"
+                type="search"
+                placeholder="Search questions or answers"
+                spellcheck="false"
+              />
+            </label>
+            <p id="savedEmpty" class="empty" hidden>Nothing saved yet.</p>
+            <div id="savedList" class="saved-list"></div>
+            <button type="button" class="ghost" id="clearAllSavedBtn" hidden style="margin-top: 8px">
+              Clear all saved details
+            </button>
+            <p id="savedStatus" class="status"></p>
+          </div>
+        </div>
+      </div>
     </div>
-
-  
-    <p id="copilotStatus" class="status"></p>
-
-    <h2>Saved details</h2>
-    <label class="track-row">
-      <span>Track answers across forms and reuse later</span>
-      <span class="switch">
-        <input type="checkbox" id="trackAnswersToggle" checked />
-        <i></i>
-      </span>
-    </label>
-    <p class="hint">Saved answers, newest first. Open Neopply while signed in to bring in your profile and past responses.</p>
-    <button type="button" class="primary" id="autofillBtn">Autofill with Padder</button>
-    <button type="button" id="clearAutofillBtn">Clear Padder autofill</button>
-    <p id="autofillStatus" class="status"></p>
-    <p id="neopplySyncStatus" class="status"></p>
-    <div id="profileList" class="history-scroll"></div>
-    <button type="button" id="clearProfileBtn">Clear saved details</button>
-
-    <h2>Paste source</h2>
-    <p class="hint">Copy on any site, then paste in a Padder document.</p>
-    <button type="button" id="recordBtn">Record this tab now</button>
-    <p id="status" class="status"></p>
-    <div id="warn" class="warn" hidden></div>
-    <ul id="list"></ul>
     <script src="popup.js"></script>
   </body>
 </html>

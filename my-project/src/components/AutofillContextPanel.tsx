@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import type { DocxEditorRef } from "@eigenpal/docx-js-editor";
+import { useAuth } from "../auth/AuthProvider";
 import type { AiQuota } from "../lib/aiUsageLimits";
 import { fetchAutofillQuotaRpc } from "../lib/aiQuota";
+import { canUseWritingStyleMemory } from "../lib/planFeatures";
 import {
   addManualStyleSample,
   listStyleSampleOptions,
@@ -40,6 +43,11 @@ export function AutofillContextPanel({
   editorRef,
   onAutofillQuotaChange,
 }: Props) {
+  const { profile } = useAuth();
+  const styleMemory = canUseWritingStyleMemory({
+    tier: profile?.subscription_tier,
+    organizationId: profile?.organization_id,
+  });
   const [expanded, setExpanded] = useState(false);
   const [promptDraft, setPromptDraft] = useState("");
   const [sampleDraft, setSampleDraft] = useState("");
@@ -56,15 +64,17 @@ export function AutofillContextPanel({
   const reload = useCallback(async () => {
     const [ctx, list] = await Promise.all([
       loadDocumentAiContext(documentId),
-      listStyleSampleOptions(userId),
+      styleMemory ? listStyleSampleOptions(userId) : Promise.resolve([]),
     ]);
     setSamples(list);
-    const sampleId = ctx.styleSampleId ?? pickDefaultSampleId(list) ?? "";
+    const sampleId = styleMemory
+      ? (ctx.styleSampleId ?? pickDefaultSampleId(list) ?? "")
+      : "";
     setPromptDraft(ctx.prompt);
     setSavedPrompt(ctx.prompt);
     setSampleDraft(sampleId);
     setSavedSampleId(sampleId);
-  }, [documentId, userId]);
+  }, [documentId, userId, styleMemory]);
 
   useEffect(() => {
     void reload();
@@ -76,14 +86,18 @@ export function AutofillContextPanel({
     });
   }, [onAutofillQuotaChange]);
 
-  const dirty = promptDraft !== savedPrompt || sampleDraft !== savedSampleId;
+  const dirty =
+    promptDraft !== savedPrompt ||
+    (styleMemory && sampleDraft !== savedSampleId);
 
   const handleSave = async () => {
     setBusy(true);
     setSaveState("saving");
     await Promise.all([
       saveDocumentAutofillPrompt(documentId, promptDraft),
-      saveDocumentStyleSampleId(documentId, sampleDraft || null),
+      styleMemory
+        ? saveDocumentStyleSampleId(documentId, sampleDraft || null)
+        : Promise.resolve({ ok: true }),
     ]);
     setSavedPrompt(promptDraft);
     setSavedSampleId(sampleDraft);
@@ -182,49 +196,61 @@ export function AutofillContextPanel({
             />
           </label>
 
-          <div className="doc-ai-personalization__field">
-            <span className="doc-ai-personalization__field-label">
-              Writing style
-            </span>
-            <select
-              className="doc-ai-personalization__select"
-              value={sampleDraft}
-              onChange={(e) => setSampleDraft(e.target.value)}
-              disabled={samples.length === 0 && !showAddSample}
-            >
-              {samples.length === 0 ? (
-                <option value="">Current document only</option>
-              ) : (
-                <>
+          {styleMemory ? (
+            <div className="doc-ai-personalization__field">
+              <span className="doc-ai-personalization__field-label">
+                Writing style
+              </span>
+              <select
+                className="doc-ai-personalization__select"
+                value={sampleDraft}
+                onChange={(e) => setSampleDraft(e.target.value)}
+                disabled={samples.length === 0 && !showAddSample}
+              >
+                {samples.length === 0 ? (
                   <option value="">Current document only</option>
-                  {samples.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {sampleLabel(s)}
-                    </option>
-                  ))}
-                </>
-              )}
-            </select>
-            <div className="doc-ai-personalization__style-actions">
-              <button
-                type="button"
-                className="doc-ai-personalization__text-btn"
-                onClick={() => setShowAddSample((v) => !v)}
-              >
-                {showAddSample ? "Cancel" : "Paste sample"}
-              </button>
-              <button
-                type="button"
-                className="doc-ai-personalization__text-btn"
-                onClick={() => void handleUseDocumentText()}
-                disabled={busy}
-              >
-                From this doc
-              </button>
+                ) : (
+                  <>
+                    <option value="">Current document only</option>
+                    {samples.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {sampleLabel(s)}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </select>
+              <div className="doc-ai-personalization__style-actions">
+                <button
+                  type="button"
+                  className="doc-ai-personalization__text-btn"
+                  onClick={() => setShowAddSample((v) => !v)}
+                >
+                  {showAddSample ? "Cancel" : "Paste sample"}
+                </button>
+                <button
+                  type="button"
+                  className="doc-ai-personalization__text-btn"
+                  onClick={() => void handleUseDocumentText()}
+                  disabled={busy}
+                >
+                  From this doc
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="doc-ai-personalization__field">
+              <span className="doc-ai-personalization__field-label">
+                Writing style
+              </span>
+              <p className="doc-ai-personalization__intro">
+                Writing-style memory is on Max.{" "}
+                <Link to="/pricing">See plans</Link>
+              </p>
+            </div>
+          )}
 
-          {showAddSample ? (
+          {styleMemory && showAddSample ? (
             <div className="doc-ai-personalization__add-sample">
               <textarea
                 className="doc-ai-personalization__textarea"
@@ -259,10 +285,12 @@ export function AutofillContextPanel({
               </span>
             ) : !dirty && (savedPrompt || savedSampleId) ? (
               <span className="doc-ai-personalization__confirm doc-ai-personalization__confirm--muted">
-                {savedSampleLabel
-                  ? sampleLabel(savedSampleLabel)
-                  : "Style from this doc"}
-                {savedPrompt ? " · task set" : ""}
+                {styleMemory
+                  ? savedSampleLabel
+                    ? sampleLabel(savedSampleLabel)
+                    : "Style from this doc"
+                  : "Task set"}
+                {styleMemory && savedPrompt ? " · task set" : ""}
               </span>
             ) : null}
           </div>

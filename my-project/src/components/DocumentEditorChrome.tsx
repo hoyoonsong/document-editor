@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
+import { AiToolsMenu } from "./AiToolsMenu";
 
 type Props = {
   saveLabel: string;
@@ -77,7 +78,11 @@ export function DocumentEditorChrome({
         {saveLabel ? (
           <span
             className={`docx-title-meta__status${
-              saveLabel.startsWith("Could not save") ? " is-error" : ""
+              saveLabel.startsWith("Could not save")
+                ? " is-error"
+                : saveLabel === "Saved"
+                  ? " is-saved"
+                  : ""
             }`}
             title={saveLabel}
             aria-live="polite"
@@ -102,6 +107,7 @@ export function DocumentEditorChrome({
   return (
     <div className="docx-chrome" ref={rootRef}>
       {titleSlot && titleMeta ? createPortal(titleMeta, titleSlot) : null}
+      <AiToolsMenu rootRef={rootRef} />
       {showAgent ? (
         <button
           type="button"
@@ -150,7 +156,7 @@ export function DocumentEditorChrome({
             </Link>
             <Link
               role="menuitem"
-              to="/settings/autofill"
+              to="/settings"
               onClick={() => setAccountOpen(false)}
             >
               Settings

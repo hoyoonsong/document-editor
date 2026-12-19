@@ -28,6 +28,20 @@ serve(async (req) => {
     } = await userClient.auth.getUser(jwt)
     if (userErr || !user) return corsJson({ error: 'Invalid session' }, 401)
 
+    const { data: profileRow } = await userClient
+      .from('profiles')
+      .select('subscription_tier, organization_id')
+      .eq('id', user.id)
+      .maybeSingle()
+    const tier = profileRow?.subscription_tier
+    const entitled =
+      Boolean(profileRow?.organization_id) ||
+      tier === 'max' ||
+      tier === 'enterprise'
+    if (!entitled) {
+      return corsJson({ error: 'Writing-style memory is on Max.' }, 403)
+    }
+
     let body: {
       access_token?: string
       file_ids?: string[]

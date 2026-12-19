@@ -12,6 +12,7 @@ import { supabase } from '../lib/supabaseClient'
 import { pushSessionToExtension } from '../lib/extensionAuthHandoff'
 import { editorAuthorDisplayName } from '../lib/editorAuthor'
 import type { FeaturePermissions } from '../lib/featurePermissions'
+import { acceptSchoolInvite } from '../lib/schoolOrg'
 import type { Database } from '../types/database'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
@@ -74,6 +75,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const loadProfile = useCallback(async (user: User) => {
+    // Attach pending school invites before reading the profile.
+    const inviteResult = await acceptSchoolInvite()
+    if (!inviteResult.ok) {
+      console.warn('school invite accept:', inviteResult.error)
+    }
+
     const { data, error } = await supabase
       .from('profiles')
       .select(
@@ -115,6 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       s: Session | null,
       perms?: FeaturePermissions | null,
       accountName?: string | null,
+      subscriptionTier?: Profile['subscription_tier'] | null,
     ) => {
       if (!s?.access_token) {
         pushSessionToExtension(null)
@@ -128,6 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email: s.user?.email ?? null,
         displayName: named && named !== 'User' ? named : null,
         userId: s.user?.id ?? null,
+        subscriptionTier: subscriptionTier ?? null,
         featurePermissions: perms ?? null,
       })
     },
@@ -137,13 +146,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false
 
-    supabase.auth.getSession().then(({ data: { session: s } }) => {
+    void (async () => {
+      const { data: { session: s } } = await supabase.auth.getSession()
       if (cancelled) return
       setSession(s)
-      setLoading(false)
       handoffSession(s, null, s?.user ? editorAuthorDisplayName(null, s.user) : null)
-      if (s?.user) void loadProfile(s.user)
-    })
+      // Wait for profile before clearing loading — otherwise admin routes
+      // briefly see role=null and bounce to home on reload.
+      if (s?.user) await loadProfile(s.user)
+      if (!cancelled) setLoading(false)
+    })()
 
     const {
       data: { subscription },
@@ -160,11 +172,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [loadProfile, applyProfileRow, handoffSession])
 
-  // Re-push when the profile name or admin feature toggles finish loading.
+  // Re-push when the profile name, plan, or admin feature toggles finish loading.
   useEffect(() => {
     if (!session?.access_token) return
     const accountName = editorAuthorDisplayName(profile, session.user)
-    handoffSession(session, featurePermissions, accountName)
+    handoffSession(
+      session,
+      featurePermissions,
+      accountName,
+      profile?.subscription_tier ?? null,
+    )
   }, [session, profile, featurePermissions, handoffSession])
 
   const signOut = useCallback(async () => {

@@ -10,20 +10,33 @@ const MAX_SAMPLE_EXCERPT = 12000
 const GENERIC_TASK_PROMPT =
   'Continue the draft naturally in the same voice and stay on topic.'
 
-const MAX_COMPLETION_CHARS = 240
+const MAX_COMPLETION_CHARS = 80
 
 function truncateCompletion(text: string): string {
-  const t = text.trim()
-  if (t.length <= MAX_COMPLETION_CHARS) return t
-  const cut = t.slice(0, MAX_COMPLETION_CHARS)
+  const t = text.trim().replace(/\s+/g, ' ')
+  const sentence = t.match(/^(.+?[.!?])(?:\s|$)/)
+  const snippet = sentence && sentence[1].length <= MAX_COMPLETION_CHARS ? sentence[1] : t
+  if (snippet.length <= MAX_COMPLETION_CHARS) return snippet.trim()
+  const cut = snippet.slice(0, MAX_COMPLETION_CHARS)
   const lastSpace = cut.lastIndexOf(' ')
   return (lastSpace > 24 ? cut.slice(0, lastSpace) : cut).trim()
 }
 
 const MONTHLY_LIMITS: Record<string, number> = {
-  free: 200,
-  premium: 1000,
-  enterprise: 2000,
+  free: 80,
+  plus: 320,
+  premium: 800,
+  max: 2000,
+  enterprise: 4000,
+}
+
+function canUseWritingStyleMemory(profile: {
+  subscription_tier?: string | null
+  organization_id?: string | null
+} | null): boolean {
+  if (profile?.organization_id) return true
+  const tier = profile?.subscription_tier
+  return tier === 'max' || tier === 'enterprise'
 }
 
 function truncate(text: string, max: number): string {
@@ -96,6 +109,8 @@ async function groqComplete(
       ],
       max_tokens: 80,
       temperature: 0.3,
+      reasoning_effort: 'low',
+      reasoning_format: 'hidden',
     }),
   })
   if (!res.ok) {
@@ -108,11 +123,60 @@ async function groqComplete(
   return json.choices?.[0]?.message?.content?.trim() ?? ''
 }
 
-function buildSystemPrompt(taskPrompt: string, samplesBlock: string): string {
+function currentQuestionFromPrefix(prefix: string): string {
+  const lines = prefix
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length < 2) return ''
+  for (let i = lines.length - 2; i >= 0; i--) {
+    const line = lines[i]!
+    if (line.endsWith('?')) return line
+  }
+  for (let i = lines.length - 2; i >= 0; i--) {
+    const line = lines[i]!
+    if ((line.endsWith('.') || line.endsWith(':')) && line.length <= 140) return line
+    if (line.length <= 90 && !line.includes(',')) return line
+  }
+  return ''
+}
+
+function currentParagraphSuffix(suffix: string): string {
+  return suffix.split('\n')[0]?.trim() ?? ''
+}
+
+function continuationOnly(prefix: string, completion: string): string {
+  let text = completion.trim().replace(/^["'`]+|["'`]+$/g, '').trim()
+  const full = prefix.trim()
+  if (full && text.toLowerCase().startsWith(full.toLowerCase())) {
+    text = text.slice(full.length).replace(/^\s+/, '')
+  } else {
+    const lastLine = full.split('\n').pop()?.trim() ?? ''
+    if (lastLine.length >= 12 && text.toLowerCase().startsWith(lastLine.toLowerCase())) {
+      text = text.slice(lastLine.length).replace(/^\s+/, '')
+    }
+  }
+  return text
+}
+
+function buildSystemPrompt(
+  taskPrompt: string,
+  samplesBlock: string,
+  documentTitle: string,
+  currentQuestion: string,
+): string {
   const samplesSection = samplesBlock.trim()
     ? samplesBlock
     : '(none — infer voice from the document prefix only)'
+  const questionSection = currentQuestion.trim() || '(infer the current question from the document prefix)'
+  const titleSection = documentTitle.trim() || '(untitled document)'
   return `You are an inline writing assistant. Continue the user's text at the cursor.
+
+[DOCUMENT TITLE]
+${titleSection}
+
+[CURRENT QUESTION]
+${questionSection}
 
 [TASK / QUESTION AT HAND]
 ${taskPrompt}
@@ -121,11 +185,18 @@ ${taskPrompt}
 ${samplesSection}
 
 Rules:
+- Continue only the current answer to the current question
+- Use facts already written in the document, including the user's background and earlier answers
+- Stay consistent with what the user already typed; do not change the subject
+- Do not answer later questions or jump to the next field
 - Match the user's voice from the samples when available
 - Stay aligned with the task/question above
 - Output ONLY the continuation text — no quotes, labels, or markdown
-- Stop at a natural sentence boundary (~50 words max)
-- Do not repeat text already written in the prefix`
+- Suggest only the next short snippet: a brief phrase or one short clause
+- Keep it to about 8–12 words, one line, never a paragraph
+- Stop at a natural pause or sentence boundary
+- Do not repeat text already written in the prefix
+- Start with the next words after the cursor, never the whole prefix again`
 }
 
 async function authenticate(req: Request) {
@@ -239,10 +310,10 @@ serve(async (req) => {
     await Promise.all([
       userClient
         .from('documents')
-        .select('autofill_context_prompt, autofill_style_sample_id')
+        .select('title, autofill_context_prompt, autofill_style_sample_id')
         .eq('id', body.documentId)
         .maybeSingle(),
-      userClient.from('profiles').select('subscription_tier').eq('id', userId).maybeSingle(),
+      userClient.from('profiles').select('subscription_tier, organization_id').eq('id', userId).maybeSingle(),
       userClient
         .from('writing_style_samples')
         .select('id, source, title, excerpt_text, document_id')
@@ -255,22 +326,35 @@ serve(async (req) => {
     MAX_PROMPT,
   )
 
-  const samplesBlock = buildSamplesBlock(
-    sampleRows ?? [],
-    body.documentId,
-    (docRow?.autofill_style_sample_id as string | null) ?? null,
+  const samplesBlock = canUseWritingStyleMemory(profileRow)
+    ? buildSamplesBlock(
+        sampleRows ?? [],
+        body.documentId,
+        (docRow?.autofill_style_sample_id as string | null) ?? null,
+      )
+    : ''
+  const currentQuestion = currentQuestionFromPrefix(prefix)
+  const system = buildSystemPrompt(
+    taskPrompt,
+    samplesBlock,
+    (docRow?.title as string | null) ?? '',
+    currentQuestion,
   )
-  const system = buildSystemPrompt(taskPrompt, samplesBlock)
-  const suffix = body.suffix ? truncate(body.suffix, MAX_SUFFIX).trim() : ''
+  const suffix = body.suffix
+    ? truncate(currentParagraphSuffix(body.suffix), MAX_SUFFIX)
+    : ''
   const userPrompt = suffix
-    ? `Continue after this text:\n\n${prefix}\n\n(Text after cursor for context: ${suffix})`
-    : `Continue after this text:\n\n${prefix}`
+    ? `Continue the current answer after this text:\n\n${prefix}\n\n(Text after cursor in this same answer: ${suffix})`
+    : `Continue the current answer after this text:\n\n${prefix}`
 
-  const modelId = Deno.env.get('GROQ_AUTOFILL_MODEL') ?? 'llama-3.3-70b-versatile'
+  const modelId = Deno.env.get('GROQ_AUTOFILL_MODEL') ?? 'openai/gpt-oss-120b'
 
   let completionText: string
   try {
-    completionText = await groqComplete(groqKey, modelId, system, userPrompt)
+    completionText = continuationOnly(
+      prefix,
+      await groqComplete(groqKey, modelId, system, userPrompt),
+    )
     console.log(
       `[autofill] groq ${modelId} in≈${prefix.length + system.length} chars out=${completionText.length} chars`,
     )

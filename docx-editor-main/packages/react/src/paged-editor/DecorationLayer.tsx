@@ -145,6 +145,7 @@ function syncDecorations(
   // to position — the common no-op case (no plugin emits decorations) costs
   // a single state.plugins iteration and one early return.
   const decorations = collectDecorations(view.state);
+  clearAutofillLayoutShifts(pagesContainer);
   if (decorations.length === 0) {
     if (overlay.firstChild) overlay.replaceChildren();
     return;
@@ -353,7 +354,7 @@ function renderAutofillOverlay(
     const measure = measurer.measure;
     const leadingGap = needsLeadingWordGap(charBefore, wordPrefix, suffix);
     const leadingGapWidth = leadingGap ? measure(' ') : 0;
-    const firstLineMax = Math.max(40, metrics.firstLineMax - leadingGapWidth);
+    const firstLineMax = Math.max(0, metrics.firstLineMax - leadingGapWidth);
 
     // Ghost + suffix reflow as one inline paragraph — suffix text shifts right/wraps
     // like it would if the ghost were real inserted text.
@@ -383,26 +384,21 @@ function renderAutofillOverlay(
       metrics,
     );
 
-    let visibleLines = flowLines;
-    if (suffix.length === 0) {
-      const nextBlockTop = findNextBlockOverlayTop(
-        view,
-        pagesContainer,
-        from,
-        cursorOverlayY,
-        offset,
-        zoom,
-      );
-      if (nextBlockTop != null) {
-        const maxLines = Math.max(1, Math.floor((nextBlockTop - cursorOverlayY) / lineHeight));
-        visibleLines = flowLines.slice(0, maxLines);
-      }
+    // Paint every wrapped ghost line, including the next visual line.
+    const visibleLines = flowLines;
+    const remainingParagraphLines = Math.max(1, bands.length - cursorLineIdx);
+    const extraLines = Math.max(0, visibleLines.length - remainingParagraphLines);
+    const paragraphEl = spanAtCursor?.closest('.layout-paragraph') as HTMLElement | null;
+    if (paragraphEl && extraLines > 0) {
+      shiftContentAfterParagraph(pagesContainer, paragraphEl, extraLines * lineHeight);
     }
 
     if (suffix.length > 0 && bands.length > 0) {
-      const maskCount = Math.max(visibleLines.length, bands.length - cursorLineIdx);
+      // Mask only the current paragraph's remaining lines. Synthesized bands
+      // below the paragraph painted opaque white over the following content.
+      const maskCount = Math.max(0, bands.length - cursorLineIdx);
       for (let i = 0; i < maskCount; i++) {
-        appendLineBandMask(fragment, lineBandAt(bands, cursorLineIdx, i, lineHeight));
+        appendLineBandMask(fragment, bands[cursorLineIdx + i]!);
       }
     }
 
@@ -599,7 +595,7 @@ function getContentMetrics(
   const contentWidth = contentRect.width / zoom;
 
   return {
-    firstLineMax: Math.max(40, contentRight - cursorX - 2),
+    firstLineMax: Math.max(0, contentRight - cursorX - 2),
     contentLeft,
     contentWidth: Math.max(40, contentWidth - 2),
   };
@@ -686,36 +682,54 @@ function overlayTopForLine(
   return lastKnown + (targetIdx - paragraphLineTops.length + 1) * avgSpacing;
 }
 
-/** Top of the next text block after the cursor paragraph (not lines within it). */
-function findNextBlockOverlayTop(
-  view: EditorView,
-  pagesContainer: HTMLElement,
-  from: number,
-  cursorOverlayY: number,
-  offset: { x: number; y: number },
-  zoom: number,
-): number | null {
-  const blockEnd = view.state.doc.resolve(from).end();
-  const containerRect = pagesContainer.getBoundingClientRect();
-  let minTop: number | null = null;
+const AUTOFILL_SHIFT_ATTR = 'data-autofill-shift-y';
 
-  const bump = (el: Element) => {
-    const pmStart = Number((el as HTMLElement).dataset.pmStart);
-    if (!Number.isFinite(pmStart) || pmStart <= blockEnd) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.height < 1) return;
-    const top = (rect.top - containerRect.top) / zoom + offset.y;
-    if (top <= cursorOverlayY + 1) return;
-    if (minTop === null || top < minTop) minTop = top;
-  };
-
-  for (const spanEl of findBodyPmSpans(pagesContainer)) bump(spanEl);
-  for (const emptyRun of findBodyEmptyRuns(pagesContainer)) {
-    const paragraph = emptyRun.closest('.layout-paragraph');
-    if (paragraph) bump(paragraph);
+function clearAutofillLayoutShifts(pagesContainer: HTMLElement): void {
+  for (const node of pagesContainer.querySelectorAll(`[${AUTOFILL_SHIFT_ATTR}]`)) {
+    const el = node as HTMLElement;
+    el.style.transform = '';
+    el.removeAttribute(AUTOFILL_SHIFT_ATTR);
   }
+  for (const node of pagesContainer.querySelectorAll('.layout-page[data-autofill-overflow]')) {
+    const page = node as HTMLElement;
+    page.style.overflow = page.dataset.autofillOverflow || 'hidden';
+    delete page.dataset.autofillOverflow;
+  }
+}
 
-  return minTop;
+/** Make room below the current paragraph so wrapped ghost text can occupy the next line. */
+function shiftContentAfterParagraph(
+  pagesContainer: HTMLElement,
+  paragraphEl: HTMLElement,
+  extraPx: number,
+): void {
+  if (extraPx <= 0) return;
+  const blockEnd = Number(paragraphEl.dataset.pmEnd);
+  if (!Number.isFinite(blockEnd)) return;
+
+  const currentPage = paragraphEl.closest('.layout-page') as HTMLElement | null;
+  for (const pageNode of pagesContainer.querySelectorAll('.layout-page')) {
+    const page = pageNode as HTMLElement;
+    if (currentPage && page !== currentPage) {
+      const currentTop = currentPage.getBoundingClientRect().top;
+      if (page.getBoundingClientRect().top < currentTop - 1) continue;
+    }
+    const content = page.querySelector('.layout-page-content');
+    if (!content) continue;
+    let shifted = false;
+    for (const child of content.children) {
+      const el = child as HTMLElement;
+      const start = Number(el.dataset.pmStart);
+      if (!Number.isFinite(start) || start < blockEnd) continue;
+      el.style.transform = `translateY(${extraPx}px)`;
+      el.setAttribute(AUTOFILL_SHIFT_ATTR, String(extraPx));
+      shifted = true;
+    }
+    if (shifted && page === currentPage) {
+      page.dataset.autofillOverflow = page.style.overflow || 'hidden';
+      page.style.overflow = 'visible';
+    }
+  }
 }
 
 /** Visual / insert gap before ghost when continuing after a word without typing space. */
@@ -771,8 +785,16 @@ function layoutGhostWithSuffix(
       chunk = suffix ? ` ${word}` : ghost ? ` ${word}` : word;
     }
     let chunkWidth = measure(chunk);
-    if ((ghost || suffix) && lineWidth + chunkWidth > maxWidth) {
-      flushLine();
+    const atLineStart = !ghost && !suffix;
+    const noRoomOnFirstLine =
+      atLineStart && lines.length === 0 && maxWidth < fullLineWidth && chunkWidth > maxWidth;
+    if (((ghost || suffix) && lineWidth + chunkWidth > maxWidth) || noRoomOnFirstLine) {
+      if (noRoomOnFirstLine) {
+        lines.push({ ghost: '', suffix: '' });
+        maxWidth = fullLineWidth;
+      } else {
+        flushLine();
+      }
       chunk = word;
       chunkWidth = measure(word);
     }
@@ -800,7 +822,9 @@ function layoutGhostLines(
 
   for (const word of words) {
     const candidate = line ? `${line} ${word}` : word;
-    if (line && measure(candidate) > maxWidth) {
+    const noRoomOnFirstLine =
+      !line && lines.length === 0 && maxWidth < fullLineWidth && measure(word) > maxWidth;
+    if ((line && measure(candidate) > maxWidth) || noRoomOnFirstLine) {
       lines.push(line);
       line = word;
       maxWidth = fullLineWidth;

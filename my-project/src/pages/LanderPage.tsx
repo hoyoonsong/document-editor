@@ -10,6 +10,7 @@ import {
   softDeleteDocument,
   uploadDocumentDocx,
 } from "../lib/documents";
+import { adminConsoleHref } from "../lib/padderHosts";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -86,7 +87,6 @@ export function LanderPage() {
   const [sharedDocs, setSharedDocs] = useState<DocRow[]>([]);
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
-  const [checkoutErr, setCheckoutErr] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [nameModalOpen, setNameModalOpen] = useState(false);
   const [nameModalTitle, setNameModalTitle] = useState("Untitled document");
@@ -234,19 +234,6 @@ export function LanderPage() {
     await reloadDocs();
   }, [deleteTarget, reloadDocs]);
 
-  const openCheckout = useCallback(async () => {
-    setCheckoutErr(null);
-    const { data, error } = await supabase.functions.invoke<{ url?: string }>(
-      "create-checkout-session",
-      { body: {} },
-    );
-    if (error) {
-      setCheckoutErr(error.message);
-      return;
-    }
-    if (data?.url) window.location.href = data.url;
-  }, []);
-
   const fmtDate = (iso: string) => {
     try {
       return new Date(iso).toLocaleString(undefined, {
@@ -333,29 +320,21 @@ export function LanderPage() {
                 Plan: {profile?.subscription_tier ?? "free"}
               </span>
               {profile?.subscription_tier === "free" ? (
-                <button
-                  type="button"
-                  className="lander-btn lander-btn--gold"
-                  onClick={() => void openCheckout()}
-                >
+                <Link className="lander-btn lander-btn--gold" to="/pricing">
                   Upgrade
-                </button>
+                </Link>
               ) : null}
-              <Link
-                className="lander-btn lander-btn--ghost"
-                to="/settings/autofill"
-              >
-                Autofill
-              </Link>
-              <Link
-                className="lander-btn lander-btn--ghost"
-                to="/settings/integrations"
-              >
-                Integrations
+              <Link className="lander-btn lander-btn--ghost" to="/settings">
+                Settings
               </Link>
               {profile?.role === "admin" || profile?.role === "superadmin" ? (
-                <Link className="lander-btn lander-btn--ghost" to="/admin">
+                <a className="lander-btn lander-btn--ghost" href={adminConsoleHref()}>
                   Admin
+                </a>
+              ) : null}
+              {profile?.role === "superadmin" ? (
+                <Link className="lander-btn lander-btn--ghost" to="/superadmin">
+                  Super admin
                 </Link>
               ) : null}
               <button
@@ -412,7 +391,6 @@ export function LanderPage() {
             ) : null}
           </div>
           {createErr ? <p className="lander-error">{createErr}</p> : null}
-          {checkoutErr ? <p className="lander-error">{checkoutErr}</p> : null}
         </div>
       </section>
 

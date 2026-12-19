@@ -10,7 +10,9 @@ function isDocumentEditorPage() {
 
 const MAIN_WORLD_EVENT = 'doc-editor-ps-record'
 
-let lastRecorded = { url: '', at: 0 }
+let lastRecorded = { url: '', at: 0, hadText: false }
+/** Docs/canvas apps often clear selection before the copy event; keep a short cache. */
+let selectionCache = { text: '', at: 0 }
 
 function pageUrlForRecord() {
   try {
@@ -35,17 +37,75 @@ function pageTitleForRecord() {
   return document.title
 }
 
-function recordCopy(trigger) {
+function normalizeCopyText(raw) {
+  return String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 4000)
+}
+
+function selectedCopyText() {
+  try {
+    return normalizeCopyText(document.getSelection?.()?.toString?.() || '')
+  } catch {
+    return ''
+  }
+}
+
+function activeElementText() {
+  try {
+    const el = document.activeElement
+    if (!el) return ''
+    if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+      const start = el.selectionStart
+      const end = el.selectionEnd
+      if (typeof start === 'number' && typeof end === 'number' && end > start) {
+        return normalizeCopyText(el.value.slice(start, end))
+      }
+      return ''
+    }
+    if (el.isContentEditable) {
+      return normalizeCopyText(document.getSelection?.()?.toString?.() || '')
+    }
+  } catch {
+    /* ignore */
+  }
+  return ''
+}
+
+function refreshSelectionCache() {
+  const text = selectedCopyText() || activeElementText()
+  if (text) selectionCache = { text, at: Date.now() }
+}
+
+function cachedSelectionText() {
+  if (!selectionCache.text) return ''
+  if (Date.now() - selectionCache.at > 8000) return ''
+  return selectionCache.text
+}
+
+function resolveCopyText(extraText) {
+  const fromExtra =
+    typeof extraText === 'string' ? normalizeCopyText(extraText) : ''
+  if (fromExtra) return fromExtra
+  return selectedCopyText() || activeElementText() || cachedSelectionText()
+}
+
+function recordCopy(trigger, extra = {}) {
   if (isDocumentEditorPage()) return
 
   const url = pageUrlForRecord()
   const now = Date.now()
-  // Copy, cut, and the Cmd/Ctrl+C keyup fallback all fire for one shortcut.
-  // Keep a single record; a later copy on the same page still counts.
+  const text = resolveCopyText(extra.text)
+
+  // Soft local dedupe: skip empty duplicates, but always forward when we have
+  // text the earlier burst may have missed (common on Google Docs).
   if (url.startsWith('http') && url === lastRecorded.url && now - lastRecorded.at < 1500) {
-    return
+    if (!text || lastRecorded.hadText) return
+  } else if (url.startsWith('http')) {
+    lastRecorded = { url, at: now, hadText: Boolean(text) }
   }
-  if (url.startsWith('http')) lastRecorded = { url, at: now }
+  if (url.startsWith('http') && text) lastRecorded.hadText = true
 
   let hostname = ''
   try {
@@ -61,6 +121,7 @@ function recordCopy(trigger) {
     hostname,
     copiedAt: now,
     trigger: trigger || 'copy',
+    text: text || undefined,
   }
 
   const finish = (res, err) => {
@@ -73,6 +134,7 @@ function recordCopy(trigger) {
         trigger: trigger || 'copy',
         error: err ?? null,
         entryCount: res?.entryCount ?? null,
+        textLen: text ? text.length : 0,
         frame: window.top === window ? 'top' : 'sub',
       },
     })
@@ -101,30 +163,60 @@ function recordCopy(trigger) {
   send(0)
 }
 
-function onCopyKey(ev) {
+function textFromClipboardEvent(ev) {
+  try {
+    return normalizeCopyText(ev?.clipboardData?.getData?.('text/plain') || '')
+  } catch {
+    return ''
+  }
+}
+
+function onCopyEvent(ev, trigger) {
+  recordCopy(trigger, { text: textFromClipboardEvent(ev) })
+}
+
+function onCopyKey(ev, trigger) {
   if (ev.key !== 'c' && ev.key !== 'C') return
   if (!(ev.metaKey || ev.ctrlKey)) return
   if (ev.altKey) return
-  setTimeout(() => recordCopy('keyup'), 80)
+  refreshSelectionCache()
+  // keydown catches Docs before it swallows the gesture; keyup is a backup.
+  const delay = trigger === 'keydown' ? 0 : 80
+  setTimeout(() => recordCopy(trigger), delay)
 }
 
-document.addEventListener('copy', () => recordCopy('copy'), true)
-document.addEventListener('cut', () => recordCopy('cut'), true)
-document.addEventListener('keyup', onCopyKey, true)
-window.addEventListener('copy', () => recordCopy('copy-window'), true)
-window.addEventListener('keyup', onCopyKey, true)
+document.addEventListener('selectionchange', refreshSelectionCache, true)
+document.addEventListener('mouseup', refreshSelectionCache, true)
+document.addEventListener('keyup', refreshSelectionCache, true)
+
+// Capture runs early (URL logged even if the page blocks bubble).
+// Bubble runs after Google Docs / similar apps write clipboardData.
+document.addEventListener('copy', (ev) => onCopyEvent(ev, 'copy'), true)
+document.addEventListener('copy', (ev) => onCopyEvent(ev, 'copy-bubble'), false)
+document.addEventListener('cut', (ev) => onCopyEvent(ev, 'cut'), true)
+document.addEventListener('cut', (ev) => onCopyEvent(ev, 'cut-bubble'), false)
+document.addEventListener('keydown', (ev) => onCopyKey(ev, 'keydown'), true)
+document.addEventListener('keyup', (ev) => onCopyKey(ev, 'keyup'), true)
+window.addEventListener('copy', (ev) => onCopyEvent(ev, 'copy-window'), true)
+window.addEventListener('copy', (ev) => onCopyEvent(ev, 'copy-window-bubble'), false)
+window.addEventListener('keydown', (ev) => onCopyKey(ev, 'keydown-window'), true)
+window.addEventListener('keyup', (ev) => onCopyKey(ev, 'keyup-window'), true)
 
 document.addEventListener(MAIN_WORLD_EVENT, (ev) => {
+  const detail =
+    ev instanceof CustomEvent && ev.detail && typeof ev.detail === 'object'
+      ? ev.detail
+      : null
   const trigger =
-    ev instanceof CustomEvent && ev.detail && typeof ev.detail.trigger === 'string'
-      ? ev.detail.trigger
-      : 'main-world'
-  recordCopy(trigger)
+    detail && typeof detail.trigger === 'string' ? detail.trigger : 'main-world'
+  const text = detail && typeof detail.text === 'string' ? detail.text : ''
+  if (text) selectionCache = { text: normalizeCopyText(text), at: Date.now() }
+  recordCopy(trigger, { text })
 })
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'RECORD_THIS_TAB') {
-    lastRecorded = { url: '', at: 0 }
+    lastRecorded = { url: '', at: 0, hadText: false }
     recordCopy('manual')
     sendResponse({ ok: true })
     return

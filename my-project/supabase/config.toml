@@ -13,3 +13,9 @@ verify_jwt = false
 
 [functions.suggest-form-tab]
 verify_jwt = false
+
+[functions.match-form-answers]
+verify_jwt = false
+
+[functions.stripe-webhook]
+verify_jwt = false

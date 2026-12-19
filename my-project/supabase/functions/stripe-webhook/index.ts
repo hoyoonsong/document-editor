@@ -1,6 +1,41 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts'
 import Stripe from 'https://esm.sh/stripe@14.21.0?target=deno'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
+import {
+  applyPersonalSubscription,
+  applySchoolSubscription,
+  clearPersonalSubscription,
+  isSchoolSubscription,
+  planFromMetadata,
+  planFromPriceId,
+  subscriptionIdFromInvoice,
+  subscriptionIsInactive,
+} from '../_shared/billing.ts'
+
+async function syncPersonalSubscription(
+  admin: ReturnType<typeof createClient>,
+  sub: Stripe.Subscription,
+) {
+  const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id
+  if (subscriptionIsInactive(sub.status)) {
+    await clearPersonalSubscription(admin, {
+      userId: sub.metadata?.supabase_user_id,
+      customerId,
+    })
+    return
+  }
+  const priceId = sub.items.data[0]?.price?.id
+  const plan = planFromPriceId(priceId) ?? planFromMetadata(sub.metadata?.plan)
+  if (!plan) {
+    throw new Error(`Unable to map subscription ${sub.id} to a personal plan`)
+  }
+  await applyPersonalSubscription(admin, {
+    userId: sub.metadata?.supabase_user_id,
+    customerId,
+    subscriptionId: sub.id,
+    plan,
+  })
+}
 
 serve(async (req) => {
   const stripeKey = Deno.env.get('STRIPE_SECRET_KEY')
@@ -12,13 +47,22 @@ serve(async (req) => {
     return new Response('Stripe webhook not configured', { status: 500 })
   }
 
-  const stripe = new Stripe(stripeKey, { apiVersion: '2023-10-16', httpClient: Stripe.createFetchHttpClient() })
+  const stripe = new Stripe(stripeKey, {
+    apiVersion: '2023-10-16',
+    httpClient: Stripe.createFetchHttpClient(),
+  })
   const signature = req.headers.get('stripe-signature')
   const body = await req.text()
 
   let event: Stripe.Event
   try {
-    event = stripe.webhooks.constructEvent(body, signature!, webhookSecret)
+    event = await stripe.webhooks.constructEventAsync(
+      body,
+      signature!,
+      webhookSecret,
+      undefined,
+      Stripe.createSubtleCryptoProvider(),
+    )
   } catch (err) {
     console.error(err)
     return new Response(`Webhook Error: ${String(err)}`, { status: 400 })
@@ -28,44 +72,106 @@ serve(async (req) => {
 
   try {
     switch (event.type) {
-      case 'checkout.session.completed': {
+      case 'checkout.session.completed':
+      case 'checkout.session.async_payment_succeeded': {
         const session = event.data.object as Stripe.Checkout.Session
-        const uid = session.metadata?.supabase_user_id
+        if (session.payment_status && session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required') {
+          break
+        }
         const subId =
           typeof session.subscription === 'string'
             ? session.subscription
             : session.subscription?.id
-        if (uid && subId) {
-          await admin
-            .from('profiles')
-            .update({
-              stripe_subscription_id: subId,
-              subscription_tier: 'premium',
-            })
-            .eq('id', uid)
+        if (!subId) break
+
+        if (isSchoolSubscription(session.metadata)) {
+          const orgId = session.metadata?.organization_id
+          if (!orgId) break
+          const full = await stripe.checkout.sessions.retrieve(session.id, {
+            expand: ['line_items'],
+          })
+          const quantity = full.line_items?.data[0]?.quantity ?? 1
+          await applySchoolSubscription(admin, {
+            organizationId: orgId,
+            subscriptionId: subId,
+            quantity,
+            status: 'active',
+          })
+          break
+        }
+
+        const sub = await stripe.subscriptions.retrieve(subId)
+        await syncPersonalSubscription(admin, sub)
+        break
+      }
+      case 'customer.subscription.created':
+      case 'customer.subscription.updated':
+      case 'invoice.paid': {
+        let sub: Stripe.Subscription
+        if (event.type === 'invoice.paid') {
+          const invoiceSubId = subscriptionIdFromInvoice(event.data.object as Stripe.Invoice)
+          if (!invoiceSubId) break
+          sub = await stripe.subscriptions.retrieve(invoiceSubId)
+        } else {
+          sub = event.data.object as Stripe.Subscription
+        }
+        if (!sub.id) break
+        if (isSchoolSubscription(sub.metadata)) {
+          const orgId = sub.metadata?.organization_id
+          if (!orgId) break
+          await applySchoolSubscription(admin, {
+            organizationId: orgId,
+            subscriptionId: sub.id,
+            quantity: sub.items.data[0]?.quantity ?? 1,
+            status: sub.status,
+          })
+          break
+        }
+        await syncPersonalSubscription(admin, sub)
+        break
+      }
+      case 'invoice.payment_failed': {
+        const invoice = event.data.object as Stripe.Invoice
+        console.error('invoice.payment_failed', invoice.id)
+        const invoiceSubId = subscriptionIdFromInvoice(invoice)
+        if (!invoiceSubId) break
+        const sub = await stripe.subscriptions.retrieve(invoiceSubId)
+        if (isSchoolSubscription(sub.metadata)) {
+          const orgId = sub.metadata?.organization_id
+          if (!orgId) break
+          await applySchoolSubscription(admin, {
+            organizationId: orgId,
+            subscriptionId: sub.id,
+            quantity: sub.items.data[0]?.quantity ?? 1,
+            status: sub.status,
+          })
+          break
+        }
+        if (subscriptionIsInactive(sub.status)) {
+          await syncPersonalSubscription(admin, sub)
         }
         break
       }
       case 'customer.subscription.deleted': {
         const sub = event.data.object as Stripe.Subscription
-        const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id
-        if (customerId) {
-          const { data: rows } = await admin
-            .from('profiles')
-            .select('id')
-            .eq('stripe_customer_id', customerId)
-            .limit(1)
-          const id = rows?.[0]?.id
-          if (id) {
-            await admin
-              .from('profiles')
+        if (isSchoolSubscription(sub.metadata)) {
+          const orgId = sub.metadata?.organization_id
+          if (orgId) {
+            const { error } = await admin
+              .from('organizations')
               .update({
                 stripe_subscription_id: null,
-                subscription_tier: 'free',
+                subscription_status: 'canceled',
               })
-              .eq('id', id)
+              .eq('id', orgId)
+            if (error) throw error
           }
+          break
         }
+        await clearPersonalSubscription(admin, {
+          userId: sub.metadata?.supabase_user_id,
+          customerId: typeof sub.customer === 'string' ? sub.customer : sub.customer?.id,
+        })
         break
       }
       default:

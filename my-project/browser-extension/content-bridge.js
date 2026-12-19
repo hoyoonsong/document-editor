@@ -160,7 +160,9 @@ function onPageQuery(ev) {
         anonKey: data.anonKey,
         appOrigin: data.appOrigin || location.origin,
         email: data.email,
+        displayName: data.displayName,
         userId: data.userId,
+        subscriptionTier: data.subscriptionTier ?? null,
         featurePermissions: data.featurePermissions ?? null,
       },
       () => {
@@ -173,6 +175,51 @@ function onPageQuery(ev) {
   if (data.type === AUTH_CLEAR) {
     chrome.runtime.sendMessage({ type: 'CLEAR_JOCUMENT_SESSION' }, () => {
       void chrome.runtime.lastError
+    })
+    return
+  }
+
+  if (data.type === 'padder-settings:request' && typeof data.id === 'string') {
+    const requestId = data.id
+    const action = typeof data.action === 'string' ? data.action : ''
+    const payload =
+      data.payload && typeof data.payload === 'object' ? data.payload : {}
+    const allowed = new Set([
+      'LIST_COPY_HISTORY',
+      'CLEAR_COPY_HISTORY',
+      'GET_APPLICANT_PROFILE',
+      'SET_ANSWER_TRACKING',
+      'CLEAR_APPLICANT_PROFILE',
+      'CLEAR_APPLICANT_HISTORY',
+      'FORGET_APPLICANT_HISTORY',
+      'GET_SITE_ENABLED',
+      'SET_SITE_ENABLED',
+      'GET_JOCUMENT_SESSION',
+    ])
+    if (!allowed.has(action)) {
+      window.postMessage(
+        {
+          type: 'padder-settings:response',
+          id: requestId,
+          ok: false,
+          error: 'unknown action',
+        },
+        location.origin,
+      )
+      return
+    }
+    chrome.runtime.sendMessage({ type: action, ...payload }, (resp) => {
+      const error = chrome.runtime.lastError?.message
+      window.postMessage(
+        {
+          type: 'padder-settings:response',
+          id: requestId,
+          ok: !error && resp?.ok !== false,
+          error: error || resp?.error || null,
+          result: resp ?? null,
+        },
+        location.origin,
+      )
     })
     return
   }

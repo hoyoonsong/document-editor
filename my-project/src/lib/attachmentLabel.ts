@@ -4,14 +4,60 @@ export function formatAttachmentLabel(text: string): string {
   if (!trimmed) return 'Selection'
 
   const lineCount = trimmed.split('\n').length
-  const words = trimmed.split(/\s+/).filter(Boolean)
-  const preview = words.slice(0, 4).join(' ')
-  const ellipsis = words.length > 4 ? '…' : ''
-
+  const preview = compactQuotedPreview(trimmed)
   if (lineCount > 1) {
-    return `"${preview}${ellipsis}" · ${lineCount} lines`
+    return `${preview} · ${lineCount} lines`
   }
-  return `"${preview}${ellipsis}"`
+  return preview
+}
+
+function compactQuotedPreview(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (flat.length <= 22) return `"${flat}"`
+
+  const start = flat.slice(0, 10).trimEnd()
+  const end = flat.slice(-6).trimStart()
+  return `"${start}…${end}"`
+}
+
+const QUOTE_PAIRS: Array<[string, string]> = [
+  ['"', '"'],
+  ["'", "'"],
+  ['“', '”'],
+  ['‘', '’'],
+]
+
+/** Strip wrapping quotes so `"Writing…AI"` stores the inner excerpt. */
+export function unwrapQuotedSnippet(text: string): string {
+  const trimmed = text.trim()
+  for (const [open, close] of QUOTE_PAIRS) {
+    if (
+      trimmed.startsWith(open) &&
+      trimmed.endsWith(close) &&
+      trimmed.length >= open.length + close.length + 1
+    ) {
+      return trimmed.slice(open.length, trimmed.length - close.length).trim()
+    }
+  }
+  return trimmed
+}
+
+function isQuotedSnippet(text: string): boolean {
+  const trimmed = text.trim()
+  return unwrapQuotedSnippet(trimmed) !== trimmed
+}
+
+/**
+ * Pastes that should become a chip instead of landing in the composer as
+ * regular text: quoted snippets, multi-line excerpts, or longer phrases.
+ */
+export function pastedTextShouldAttach(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  if (isQuotedSnippet(trimmed)) return true
+  if (trimmed.includes('\n')) return true
+  if (trimmed.length >= 24) return true
+  return trimmed.split(/\s+/).filter(Boolean).length >= 5
 }
 
 const ATTACH_BLOCK_RE =

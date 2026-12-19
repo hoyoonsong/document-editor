@@ -5,6 +5,10 @@
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import {
+  caretIsInsideWord,
+  charsAroundCaret,
+} from '../lib/autofillWordGap'
 
 const DEBOUNCE_MS = 450
 const MIN_PREFIX_CHARS = 10
@@ -58,8 +62,11 @@ function extractContext(state: import('@tiptap/pm/state').EditorState) {
 
   if (linePrefix.trim().length < MIN_PREFIX_CHARS) return null
 
-  const suffixEnd = Math.min(state.doc.content.size, from + MAX_SUFFIX)
-  const suffix = state.doc.textBetween(from, suffixEnd, '\n')
+  const { charBefore, charAfter } = charsAroundCaret(state, from)
+  if (caretIsInsideWord(charBefore, charAfter)) return null
+
+  const suffixEnd = Math.min($from.end(), from + MAX_SUFFIX)
+  const suffix = state.doc.textBetween(from, suffixEnd, '')
 
   return { prefix, suffix, from }
 }
@@ -129,7 +136,12 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
                 quotaBlocked: value.quotaBlocked,
               }
             }
-            if (tr.docChanged || tr.selectionSet) {
+            if (
+              tr.docChanged ||
+              tr.selectionSet ||
+              tr.getMeta('formCopilotNudge') ||
+              tr.getMeta('formCopilotAutofillNudge')
+            ) {
               return {
                 suggestion: null,
                 from: 0,
@@ -174,8 +186,14 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
                   if (!current || current.from !== ctx.from) return
 
                   lastFetchedPrefix = ctx.prefix
+                  if (result.error) {
+                    view.dispatch(
+                      view.state.tr.setMeta(autofillKey, { type: 'clear' }),
+                    )
+                    return
+                  }
                   if (result.quotaBlocked) {
-                    o.onHint?.('Autofill quota reached')
+                    o.onHint?.('Auto complete quota reached')
                     view.dispatch(
                       view.state.tr.setMeta(autofillKey, { type: 'quota_blocked' }),
                     )
@@ -198,6 +216,7 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
                   }
                 } catch {
                   if (mine !== inflight) return
+                  lastFetchedPrefix = ctx.prefix
                   view.dispatch(
                     view.state.tr.setMeta(autofillKey, { type: 'clear' }),
                   )
@@ -206,11 +225,15 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
             }, DEBOUNCE_MS)
           }
 
+          schedule()
+
           return {
             update(v, prev) {
-              if (v.state.doc.eq(prev.doc) && v.state.selection.eq(prev.selection)) {
-                return
-              }
+              const pluginState = autofillKey.getState(v.state)
+              if (pluginState?.suggestion || pluginState?.quotaBlocked) return
+              const samePlace =
+                v.state.doc.eq(prev.doc) && v.state.selection.eq(prev.selection)
+              if (samePlace && lastFetchedPrefix) return
               schedule()
             },
             destroy() {
@@ -222,6 +245,13 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
           decorations(state) {
             const pluginState = autofillKey.getState(state)
             if (!pluginState?.suggestion) return DecorationSet.empty
+            const { charBefore, charAfter } = charsAroundCaret(
+              state,
+              pluginState.from,
+            )
+            if (caretIsInsideWord(charBefore, charAfter)) {
+              return DecorationSet.empty
+            }
             return DecorationSet.create(state.doc, [
               Decoration.widget(
                 pluginState.from,
@@ -267,7 +297,7 @@ export const FormAutofillExtension = Extension.create<FormAutofillOptions>({
               view.dispatch(tr)
               const id = opts().getDocumentId()
               if (id) void opts().logAcceptance({ documentId: id, acceptedText: text })
-              opts().onHint?.('Autofill accepted')
+              opts().onHint?.('Auto complete accepted')
               window.setTimeout(() => opts().onHint?.(null), 2000)
               return true
             }

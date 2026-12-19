@@ -2,14 +2,16 @@ import { useMemo } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import type { Json } from '../types/database'
 import { plainTextFromDocBodyJson } from '../documentBodySync'
+import { isAiAssistSourceUrl } from '../pasteSource'
 import { buildPlaintextSegments } from '../reportPlaintextSegments'
 import {
   extractReportPageMetrics,
   extractReportParagraphs,
   pasteRangesFromSegments,
-  splitPieceByPasteRanges,
+  splitPieceByOverlays,
   type ReportParagraph,
   type ReportTextPiece,
+  type ReportWatermarkRange,
 } from '../reportBodyModel'
 
 type FlagLike = {
@@ -75,19 +77,23 @@ function linkifyText(text: string, keyPrefix: string): ReactNode[] {
 type TextRunProps = {
   text: string
   flagged: boolean
+  watermark?: boolean
   piece: Omit<ReportTextPiece, 'text'>
   key: string
   sourceUrl?: string
   sourceLabel?: string
+  watermarkLabel?: string
 }
 
 function renderTextRun({
   text,
   flagged,
+  watermark,
   piece,
   key,
   sourceUrl,
   sourceLabel,
+  watermarkLabel,
 }: TextRunProps) {
   const decorations = [
     piece.underline ? 'underline' : null,
@@ -96,6 +102,7 @@ function renderTextRun({
     .filter(Boolean)
     .join(' ')
 
+  const marked = flagged || watermark
   const runStyle: CSSProperties = {
     fontWeight: piece.bold ? 700 : undefined,
     fontStyle: piece.italic ? 'italic' : undefined,
@@ -112,17 +119,42 @@ function renderTextRun({
         : piece.vertAlign === 'subscript'
           ? 'sub'
           : undefined,
-    color: flagged ? undefined : piece.color,
-    backgroundColor: flagged ? undefined : piece.highlight,
+    color: marked ? undefined : piece.color,
+    backgroundColor: marked ? undefined : piece.highlight,
   }
+
+  if (watermark && !flagged) {
+    const label = watermarkLabel ?? 'Unicode / format watermark'
+    return (
+      <span
+        key={key}
+        className="report-doc-watermark-source"
+        title={label}
+      >
+        <span
+          className="report-doc-run report-doc-run--watermark"
+          style={runStyle}
+        >
+          {linkifyText(text, key)}
+        </span>
+        <span className="report-doc-paste-tooltip" role="tooltip">
+          {label}
+        </span>
+      </span>
+    )
+  }
+
+  const aiSource = flagged && isAiAssistSourceUrl(sourceUrl)
+  const pasteClass = aiSource
+    ? 'report-doc-run report-doc-run--paste report-doc-run--paste-ai'
+    : 'report-doc-run report-doc-run--paste report-doc-run--paste-external'
+  const sourceClass = aiSource
+    ? 'report-doc-paste-source report-doc-paste-source--ai'
+    : 'report-doc-paste-source report-doc-paste-source--external'
 
   const inner = (
     <span
-      className={
-        flagged
-          ? 'report-doc-run report-doc-run--paste'
-          : 'report-doc-run report-doc-run--typed'
-      }
+      className={flagged ? pasteClass : 'report-doc-run report-doc-run--typed'}
       style={runStyle}
     >
       {linkifyText(text, key)}
@@ -140,7 +172,7 @@ function renderTextRun({
     return (
       <a
         key={key}
-        className="report-doc-paste-source"
+        className={sourceClass}
         href={sourceUrl}
         target="_blank"
         rel="noreferrer noopener"
@@ -158,7 +190,7 @@ function renderTextRun({
   return (
     <span
       key={key}
-      className="report-doc-paste-source report-doc-paste-source--no-link"
+      className={`${sourceClass} report-doc-paste-source--no-link`}
       title={tooltip}
     >
       {inner}
@@ -173,6 +205,7 @@ function renderParagraph(
   para: ReportParagraph,
   spanCursor: { value: number },
   pasteRanges: ReturnType<typeof pasteRangesFromSegments>,
+  watermarkRanges: ReportWatermarkRange[],
   keyPrefix: string,
 ): ReactNode {
   const level = para.listLevel ?? 0
@@ -199,17 +232,24 @@ function renderParagraph(
   for (const piece of para.pieces) {
     if (!piece.text) continue
     const g0 = spanCursor.value
-    const parts = splitPieceByPasteRanges(g0, piece.text, pasteRanges)
+    const parts = splitPieceByOverlays(
+      g0,
+      piece.text,
+      pasteRanges,
+      watermarkRanges,
+    )
     spanCursor.value += piece.text.length
     for (const part of parts) {
       nodes.push(
         renderTextRun({
           text: part.text,
           flagged: part.flagged,
+          watermark: part.watermark,
           piece,
           key: `${keyPrefix}-p${i++}`,
           sourceUrl: part.sourceUrl,
           sourceLabel: part.sourceLabel,
+          watermarkLabel: part.watermarkLabel,
         }),
       )
     }
@@ -241,12 +281,17 @@ function renderParagraph(
 type Props = {
   docBodyJson: Json | null
   recentFlagged: FlagLike[]
+  watermarkRanges?: ReportWatermarkRange[]
 }
 
 /**
  * Renders synced body JSON like a small document page, with paste vs typed highlights.
  */
-export function ReportDocumentBody({ docBodyJson, recentFlagged }: Props) {
+export function ReportDocumentBody({
+  docBodyJson,
+  recentFlagged,
+  watermarkRanges = [],
+}: Props) {
   const { paragraphs, pasteRanges, pageMetrics, emptyReason } = useMemo(() => {
     let paragraphs = extractReportParagraphs(docBodyJson)
     const pageMetrics = extractReportPageMetrics(docBodyJson)
@@ -337,7 +382,13 @@ export function ReportDocumentBody({ docBodyJson, recentFlagged }: Props) {
             </div>
           )
         }
-        const el = renderParagraph(para, spanCursor, pasteRanges, key)
+        const el = renderParagraph(
+          para,
+          spanCursor,
+          pasteRanges,
+          watermarkRanges,
+          key,
+        )
         if (idx < paragraphs.length - 1) spanCursor.value += 1
         return el
       })}

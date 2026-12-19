@@ -1,149 +1,349 @@
 /* eslint-disable react-hooks/set-state-in-effect -- load grid on mount */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { AdminSegmented, AdminToggle } from '../components/admin/AdminControls'
+import {
+  commitEmailChips,
+  EmailChipField,
+} from '../components/admin/EmailChipField'
 import { useAuth } from '../auth/AuthProvider'
+import { isAdminHost, mainSiteOrigin } from '../lib/padderHosts'
 import { isSuperadmin } from '../lib/platformAdmin'
+import {
+  inviteSchoolMembers,
+  removeSchoolInvites,
+  type SchoolOrgRole,
+} from '../lib/schoolOrg'
 import { supabase } from '../lib/supabaseClient'
 import type { Database } from '../types/database'
+import './home.css'
 
 type ProfileRow = Database['public']['Tables']['profiles']['Row']
 type PermissionsRow = Database['public']['Tables']['user_feature_permissions']['Row']
 
-type AdminUserRow = ProfileRow & {
-  user_feature_permissions: PermissionsRow | PermissionsRow[] | null
+type OrgMemberRow = {
+  userId: string
+  email: string
+  orgRole: SchoolOrgRole
+  permissions: PermissionsRow | null
 }
 
-const TIERS: ProfileRow['subscription_tier'][] = ['free', 'premium', 'enterprise']
-const ROLES: ProfileRow['role'][] = ['user', 'admin', 'superadmin']
-
-function permissionsForRow(row: AdminUserRow): PermissionsRow | null {
-  const p = row.user_feature_permissions
-  if (!p) return null
-  return Array.isArray(p) ? (p[0] ?? null) : p
+type OrgInviteRow = {
+  inviteId: string
+  email: string
+  orgRole: SchoolOrgRole
 }
 
-function patchRowPermissions(
-  row: AdminUserRow,
-  patch: Partial<
-    Pick<PermissionsRow, 'ai_autofill_enabled' | 'ai_report_visible' | 'ai_agent_enabled'>
-  >,
-): AdminUserRow {
-  const existing = permissionsForRow(row)
-  const next: PermissionsRow = {
-    user_id: row.id,
-    ai_autofill_enabled: existing?.ai_autofill_enabled ?? true,
-    ai_report_visible: existing?.ai_report_visible ?? true,
-    ai_agent_enabled: existing?.ai_agent_enabled ?? true,
-    created_at: existing?.created_at ?? new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    ...patch,
-  }
-  return { ...row, user_feature_permissions: next }
-}
+const ORG_ROLES: SchoolOrgRole[] = ['student', 'admin']
 
-type SegmentedProps<T extends string> = {
-  options: readonly T[]
-  value: T
-  onChange: (value: T) => void
-  disabled?: boolean
-  saving?: boolean
-  labels?: Partial<Record<T, string>>
-}
+const FEATURE_COLUMNS = [
+  {
+    key: 'autofill',
+    header: 'Auto complete',
+    comingSoon: false as const,
+    field: 'ai_autofill_enabled' as const,
+    labelOn: 'Enabled',
+    labelOff: 'Disabled',
+  },
+  {
+    key: 'report',
+    header: 'AI report',
+    comingSoon: false as const,
+    field: 'ai_report_visible' as const,
+    labelOn: 'Visible',
+    labelOff: 'Hidden',
+  },
+  {
+    key: 'agent',
+    header: 'AI agent',
+    comingSoon: false as const,
+    field: 'ai_agent_enabled' as const,
+    labelOn: 'Shown',
+    labelOff: 'Hidden',
+  },
+  {
+    key: 'citer',
+    header: 'Source citer',
+    comingSoon: true as const,
+  },
+  {
+    key: 'research',
+    header: 'Research bot',
+    comingSoon: true as const,
+  },
+] as const
 
-function Segmented<T extends string>({
-  options,
-  value,
-  onChange,
-  disabled,
-  saving,
-  labels,
-}: SegmentedProps<T>) {
+function InvitePeopleModal({
+  open,
+  busy,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean
+  busy: boolean
+  error: string | null
+  onClose: () => void
+  onSubmit: (emails: string[], role: SchoolOrgRole) => Promise<void>
+}) {
+  const [chips, setChips] = useState<string[]>([])
+  const [draft, setDraft] = useState('')
+  const [role, setRole] = useState<SchoolOrgRole>('student')
+
+  useEffect(() => {
+    if (!open) return
+    setChips([])
+    setDraft('')
+    setRole('student')
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, busy, onClose])
+
+  if (!open) return null
+
   return (
     <div
-      className={`admin-seg${disabled ? ' admin-seg--disabled' : ''}${saving ? ' admin-seg--saving' : ''}`}
-      role="group"
+      className="docs-modal-backdrop"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose()
+      }}
     >
-      {options.map((opt) => {
-        const active = value === opt
-        const label = labels?.[opt] ?? opt
-        return (
-          <button
-            key={opt}
-            type="button"
-            className={`admin-seg__btn${active ? ' admin-seg__btn--active' : ''}`}
-            aria-pressed={active}
-            disabled={disabled || saving || active}
-            onClick={() => onChange(opt)}
+      <div
+        className="docs-modal docs-modal--confirm admin-invite-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="admin-invite-title"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <h2 id="admin-invite-title" className="docs-modal__title">
+          Add people
+        </h2>
+        <p className="docs-modal__message">
+          Invite by email. They join your organization when they sign in with that address.
+        </p>
+
+        <label className="admin-invite-field">
+          <span>Role</span>
+          <select
+            className="schools-invite__role schools-invite__role--block"
+            value={role}
+            disabled={busy}
+            onChange={(e) => setRole(e.target.value as SchoolOrgRole)}
           >
-            {label}
+            <option value="student">Student</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+
+        <div className="admin-invite-field">
+          <span>Emails</span>
+          <EmailChipField
+            chips={chips}
+            draft={draft}
+            disabled={busy}
+            onChips={setChips}
+            onDraft={setDraft}
+          />
+        </div>
+
+        {error ? <p className="lander-error">{error}</p> : null}
+        <div className="docs-modal__actions">
+          <button type="button" className="docs-btn" onClick={onClose} disabled={busy}>
+            Cancel
           </button>
-        )
-      })}
+          <button
+            type="button"
+            className="docs-btn docs-btn--primary"
+            disabled={busy || (chips.length === 0 && !draft.trim())}
+            onClick={() => {
+              const emails = commitEmailChips(chips, draft)
+              setChips(emails)
+              setDraft('')
+              if (emails.length === 0) return
+              void onSubmit(emails, role)
+            }}
+          >
+            {busy ? 'Inviting…' : 'Send invites'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
 
-type ToggleProps = {
-  checked: boolean
-  onChange: (checked: boolean) => void
-  disabled?: boolean
-  saving?: boolean
-  labelOn?: string
-  labelOff?: string
-}
+async function resolveSchoolOrgId(
+  userId: string,
+  preferredOrgId: string | null,
+): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('organization_members')
+    .select('org_id, role, created_at')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: true })
 
-function AdminToggle({
-  checked,
-  onChange,
-  disabled,
-  saving,
-  labelOn = 'On',
-  labelOff = 'Off',
-}: ToggleProps) {
-  return (
-    <label className={`admin-toggle${disabled ? ' admin-toggle--disabled' : ''}`}>
-      <input
-        type="checkbox"
-        className="admin-toggle__input"
-        checked={checked}
-        disabled={disabled || saving}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      <span className="admin-toggle__track" aria-hidden>
-        <span className="admin-toggle__thumb" />
-      </span>
-      <span className={`admin-toggle__label${checked ? ' admin-toggle__label--on' : ''}`}>
-        {saving ? 'Saving…' : checked ? labelOn : labelOff}
-      </span>
-    </label>
+  if (error || !data || data.length === 0) return preferredOrgId
+
+  if (data.length === 1) return data[0].org_id
+
+  // Multiple memberships (duplicate school bug): prefer the org with the most
+  // pending invites, then most members, and prefer admin memberships.
+  const scored = await Promise.all(
+    data.map(async (row) => {
+      const [invitesRes, membersRes] = await Promise.all([
+        supabase
+          .from('organization_invites')
+          .select('id', { count: 'exact', head: true })
+          .eq('org_id', row.org_id),
+        supabase
+          .from('organization_members')
+          .select('id', { count: 'exact', head: true })
+          .eq('org_id', row.org_id),
+      ])
+      return {
+        orgId: row.org_id as string,
+        isAdmin: row.role === 'admin',
+        preferred: preferredOrgId === row.org_id,
+        invites: invitesRes.count ?? 0,
+        members: membersRes.count ?? 0,
+      }
+    }),
   )
+
+  scored.sort((a, b) => {
+    if (a.invites !== b.invites) return b.invites - a.invites
+    if (a.members !== b.members) return b.members - a.members
+    if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1
+    if (a.preferred !== b.preferred) return a.preferred ? -1 : 1
+    return 0
+  })
+
+  return scored[0]?.orgId ?? preferredOrgId
 }
 
 export function AdminPage() {
-  const { profile: myProfile, refreshProfile } = useAuth()
-  const superadmin = isSuperadmin(myProfile?.role)
-  const [rows, setRows] = useState<AdminUserRow[]>([])
+  const { profile: myProfile } = useAuth()
+  const preferredOrgId = myProfile?.organization_id ?? null
+  const [orgId, setOrgId] = useState<string | null>(preferredOrgId)
+  const [members, setMembers] = useState<OrgMemberRow[]>([])
+  const [invites, setInvites] = useState<OrgInviteRow[]>([])
+  const [orgName, setOrgName] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [msg, setMsg] = useState<string | null>(null)
   const [savingKey, setSavingKey] = useState<string | null>(null)
+  const [inviteOpen, setInviteOpen] = useState(false)
+  const [inviteBusy, setInviteBusy] = useState(false)
+  const [inviteErr, setInviteErr] = useState<string | null>(null)
+  const [pendingOpen, setPendingOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const onAdminHost =
+    typeof window !== 'undefined' && isAdminHost(window.location.hostname)
+  const homeHref = onAdminHost ? mainSiteOrigin() : '/'
+  const showSuperLink = isSuperadmin(myProfile?.role)
 
   const load = useCallback(async () => {
     setLoading(true)
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*, user_feature_permissions(*)')
-      .order('created_at', { ascending: false })
-    setLoading(false)
-    if (error) {
-      setMsg(error.message)
+    setMsg(null)
+
+    if (!myProfile?.id) {
+      setMembers([])
+      setInvites([])
+      setOrgName(null)
+      setOrgId(null)
+      setLoading(false)
       return
     }
-    setRows((data ?? []) as AdminUserRow[])
-  }, [])
+
+    // If someone belongs to two schools (duplicate self-create bug), pick the
+    // one that actually has the roster / pending invites.
+    const resolvedOrgId = await resolveSchoolOrgId(myProfile.id, preferredOrgId)
+    setOrgId(resolvedOrgId)
+
+    if (!resolvedOrgId) {
+      setMembers([])
+      setInvites([])
+      setOrgName(null)
+      setLoading(false)
+      return
+    }
+
+    const [membersRes, invitesRes, orgRes] = await Promise.all([
+      supabase
+        .from('organization_members')
+        .select('role, user_id, profiles(id, email, user_feature_permissions(*))')
+        .eq('org_id', resolvedOrgId),
+      supabase
+        .from('organization_invites')
+        .select('id, email, role')
+        .eq('org_id', resolvedOrgId)
+        .order('created_at', { ascending: true }),
+      supabase.from('organizations').select('name').eq('id', resolvedOrgId).maybeSingle(),
+    ])
+
+    setLoading(false)
+
+    if (membersRes.error) {
+      setMsg(membersRes.error.message)
+      return
+    }
+    if (invitesRes.error) {
+      setMsg(invitesRes.error.message)
+      return
+    }
+
+    const nextMembers: OrgMemberRow[] = (membersRes.data ?? [])
+      .flatMap((row) => {
+        const profile = row.profiles as unknown as
+          | (Pick<ProfileRow, 'id' | 'email'> & {
+              user_feature_permissions: PermissionsRow | PermissionsRow[] | null
+            })
+          | null
+        if (!profile?.id) return []
+        const perms = profile.user_feature_permissions
+        const permissions = Array.isArray(perms) ? (perms[0] ?? null) : perms
+        return [
+          {
+            userId: profile.id,
+            email: profile.email?.trim() || profile.id.slice(0, 8),
+            orgRole: (row.role === 'admin' ? 'admin' : 'student') as SchoolOrgRole,
+            permissions,
+          },
+        ]
+      })
+      .sort((a, b) => {
+        if (a.orgRole !== b.orgRole) return a.orgRole === 'admin' ? -1 : 1
+        return a.email.localeCompare(b.email)
+      })
+
+    const memberEmails = new Set(nextMembers.map((m) => m.email.toLowerCase()))
+    const nextInvites: OrgInviteRow[] = (invitesRes.data ?? [])
+      .map((row) => ({
+        inviteId: row.id,
+        email: String(row.email ?? '')
+          .trim()
+          .toLowerCase(),
+        orgRole: (row.role === 'admin' ? 'admin' : 'student') as SchoolOrgRole,
+      }))
+      .filter((row) => row.email.includes('@') && !memberEmails.has(row.email))
+      .sort((a, b) => a.email.localeCompare(b.email))
+
+    setMembers(nextMembers)
+    setInvites(nextInvites)
+    setOrgName(orgRes.data?.name?.trim() || null)
+  }, [myProfile?.id, preferredOrgId])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  const filteredMembers = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return members
+    return members.filter((m) => m.email.toLowerCase().includes(q))
+  }, [members, search])
 
   const withSave = async (key: string, work: () => Promise<void>) => {
     setMsg(null)
@@ -158,26 +358,23 @@ export function AdminPage() {
     }
   }
 
-  const setTier = async (id: string, tier: ProfileRow['subscription_tier']) => {
-    const prev = rows.find((r) => r.id === id)
-    if (!prev || prev.subscription_tier === tier) return
-    setRows((list) => list.map((r) => (r.id === id ? { ...r, subscription_tier: tier } : r)))
-    await withSave(`${id}:tier`, async () => {
-      const { error } = await supabase.from('profiles').update({ subscription_tier: tier }).eq('id', id)
-      if (error) throw error
-    })
-  }
-
-  const setRole = async (id: string, role: ProfileRow['role']) => {
-    if (!superadmin) {
-      setMsg('Only superadmin can change roles')
+  const setOrgRole = async (userId: string, role: SchoolOrgRole) => {
+    if (!orgId) return
+    if (userId === myProfile?.id) {
+      setMsg('You can’t change your own role here.')
       return
     }
-    const prev = rows.find((r) => r.id === id)
-    if (!prev || prev.role === role) return
-    setRows((list) => list.map((r) => (r.id === id ? { ...r, role } : r)))
-    await withSave(`${id}:role`, async () => {
-      const { error } = await supabase.from('profiles').update({ role }).eq('id', id)
+    const prev = members.find((r) => r.userId === userId)
+    if (!prev || prev.orgRole === role) return
+    setMembers((list) =>
+      list.map((r) => (r.userId === userId ? { ...r, orgRole: role } : r)),
+    )
+    await withSave(`${userId}:role`, async () => {
+      const { error } = await supabase.rpc('school_org_set_member_role', {
+        p_org_id: orgId,
+        p_user_id: userId,
+        p_role: role,
+      })
       if (error) throw error
     })
   }
@@ -188,8 +385,8 @@ export function AdminPage() {
       Pick<PermissionsRow, 'ai_autofill_enabled' | 'ai_report_visible' | 'ai_agent_enabled'>
     >,
   ) => {
-    if (!superadmin) {
-      setMsg('Only superadmin can change feature permissions')
+    if (userId === myProfile?.id) {
+      setMsg('You can’t change your own feature settings here.')
       return
     }
     const field =
@@ -198,14 +395,24 @@ export function AdminPage() {
         : 'ai_agent_enabled' in patch
           ? 'agent'
           : 'report'
-    const prev = rows.find((r) => r.id === userId)
-    const perms = prev ? permissionsForRow(prev) : null
-    if (!perms) {
+    const prev = members.find((r) => r.userId === userId)
+    if (!prev || !prev.permissions) {
       setMsg('No permissions row for this user')
       return
     }
-    setRows((list) =>
-      list.map((r) => (r.id === userId ? patchRowPermissions(r, patch) : r)),
+    setMembers((list) =>
+      list.map((r) =>
+        r.userId === userId
+          ? {
+              ...r,
+              permissions: {
+                ...r.permissions!,
+                ...patch,
+                updated_at: new Date().toISOString(),
+              },
+            }
+          : r,
+      ),
     )
     await withSave(`${userId}:${field}`, async () => {
       const { error } = await supabase
@@ -213,121 +420,231 @@ export function AdminPage() {
         .update(patch)
         .eq('user_id', userId)
       if (error) throw error
-      if (userId === myProfile?.id) await refreshProfile()
     })
+  }
+
+  const removeInvite = async (email: string) => {
+    if (!orgId) return
+    setInvites((list) => list.filter((i) => i.email !== email))
+    await withSave(`invite:${email}`, async () => {
+      const result = await removeSchoolInvites(orgId, [email])
+      if (!result.ok) throw new Error(result.error)
+    })
+  }
+
+  const handleInvite = async (emails: string[], role: SchoolOrgRole) => {
+    if (!orgId) return
+    setInviteBusy(true)
+    setInviteErr(null)
+    const result = await inviteSchoolMembers(
+      orgId,
+      emails.map((email) => ({ email, role })),
+    )
+    setInviteBusy(false)
+    if (!result.ok) {
+      setInviteErr(result.error)
+      return
+    }
+    setInviteOpen(false)
+    setPendingOpen(true)
+    setMsg(`Invited ${result.count} ${result.count === 1 ? 'person' : 'people'}.`)
+    await load()
   }
 
   return (
     <div className="admin-page">
       <header className="admin-header">
-        <Link to="/">← Home</Link>
-        <h1>User admin</h1>
+        <div className="admin-header__top">
+          {onAdminHost ? (
+            <a href={homeHref}>← Home</a>
+          ) : (
+            <Link to="/">← Home</Link>
+          )}
+          {showSuperLink ? (
+            <Link to="/superadmin" className="admin-header__super">
+              Super admin →
+            </Link>
+          ) : null}
+        </div>
+        <div className="admin-header__title-row">
+          <h1>School admin</h1>
+          {orgId ? (
+            <button
+              type="button"
+              className="admin-btn-primary"
+              onClick={() => {
+                setInviteErr(null)
+                setInviteOpen(true)
+              }}
+            >
+              Add people
+            </button>
+          ) : null}
+        </div>
         <p className="admin-sub">
-          Active options are highlighted. Click a different role, plan, or flip a switch to save
-          immediately.
+          {orgId
+            ? `Showing people in ${orgName ?? 'your organization'}. Switch student/admin or flip a tool to save immediately.`
+            : 'Create a school first to manage people and AI tools.'}
         </p>
-        {!superadmin ? (
+        {!orgId ? (
           <p className="admin-hint">
-            View-only for roles and feature flags — superadmin required to change those.
+            No organization yet —{' '}
+            <Link to="/schools/setup">set up your school</Link> to invite students and admins.
           </p>
         ) : null}
       </header>
       {msg ? <p className="lander-error admin-flash">{msg}</p> : null}
       {loading ? (
-        <p className="admin-loading">Loading users…</p>
-      ) : (
-        <div className="admin-table-wrap">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>User</th>
-                <th>Role</th>
-                <th>Plan</th>
-                <th>AI autofill</th>
-                <th>AI report</th>
-                <th>AI agent</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const perms = permissionsForRow(r)
-                const isSelf = r.id === myProfile?.id
-                return (
-                  <tr key={r.id} className={isSelf ? 'admin-row--self' : undefined}>
-                    <td className="admin-user-cell">
-                      <span className="admin-user-email">{r.email ?? r.id.slice(0, 8)}</span>
-                      {isSelf ? <span className="admin-badge">You</span> : null}
-                    </td>
-                    <td>
-                      <Segmented
-                        options={ROLES}
-                        value={r.role}
-                        onChange={(role) => void setRole(r.id, role)}
-                        disabled={!superadmin}
-                        saving={savingKey === `${r.id}:role`}
-                        labels={{
-                          user: 'User',
-                          admin: 'Admin',
-                          superadmin: 'Super',
-                        }}
-                      />
-                    </td>
-                    <td>
-                      <Segmented
-                        options={TIERS}
-                        value={r.subscription_tier}
-                        onChange={(tier) => void setTier(r.id, tier)}
-                        saving={savingKey === `${r.id}:tier`}
-                        labels={{
-                          free: 'Free',
-                          premium: 'Premium',
-                          enterprise: 'Enterprise',
-                        }}
-                      />
-                    </td>
-                    <td>
-                      <AdminToggle
-                        checked={perms?.ai_autofill_enabled ?? true}
-                        onChange={(on) =>
-                          void setPermission(r.id, { ai_autofill_enabled: on })
-                        }
-                        disabled={!superadmin || !perms}
-                        saving={savingKey === `${r.id}:autofill`}
-                        labelOn="Enabled"
-                        labelOff="Disabled"
-                      />
-                    </td>
-                    <td>
-                      <AdminToggle
-                        checked={perms?.ai_report_visible ?? true}
-                        onChange={(on) =>
-                          void setPermission(r.id, { ai_report_visible: on })
-                        }
-                        disabled={!superadmin || !perms}
-                        saving={savingKey === `${r.id}:report`}
-                        labelOn="Visible"
-                        labelOff="Hidden"
-                      />
-                    </td>
-                    <td>
-                      <AdminToggle
-                        checked={perms?.ai_agent_enabled ?? true}
-                        onChange={(on) =>
-                          void setPermission(r.id, { ai_agent_enabled: on })
-                        }
-                        disabled={!superadmin || !perms}
-                        saving={savingKey === `${r.id}:agent`}
-                        labelOn="Shown"
-                        labelOff="Hidden"
-                      />
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+        <p className="admin-loading">Loading people…</p>
+      ) : !orgId ? null : (
+        <>
+          <section className="admin-pending-panel">
+            <button
+              type="button"
+              className="admin-pending-panel__toggle"
+              aria-expanded={pendingOpen}
+              onClick={() => setPendingOpen((open) => !open)}
+            >
+              <span className="admin-pending-panel__label">
+                <i className="admin-pending-panel__mark" aria-hidden />
+                Pending invites
+              </span>
+              <span className="admin-pending-panel__meta">
+                <span className="admin-pending-panel__count">{invites.length}</span>
+                <span
+                  className={
+                    pendingOpen
+                      ? 'admin-pending-panel__chev is-open'
+                      : 'admin-pending-panel__chev'
+                  }
+                  aria-hidden
+                >
+                  ›
+                </span>
+              </span>
+            </button>
+            {pendingOpen ? (
+              <div className="admin-pending-panel__body">
+                {invites.length === 0 ? (
+                  <p className="admin-pending-panel__empty">No pending invites.</p>
+                ) : (
+                  <ul className="admin-pending-panel__list">
+                    {invites.map((invite) => (
+                      <li key={invite.inviteId} className="admin-pending-panel__row">
+                        <div className="admin-pending-panel__person">
+                          <span className="admin-user-email">{invite.email}</span>
+                          <span className="admin-badge admin-badge--invite">
+                            {invite.orgRole === 'admin' ? 'Admin' : 'Student'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="admin-pending-panel__remove"
+                          disabled={savingKey === `invite:${invite.email}`}
+                          onClick={() => void removeInvite(invite.email)}
+                        >
+                          {savingKey === `invite:${invite.email}` ? 'Removing…' : 'Remove'}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : null}
+          </section>
+
+          <div className="admin-people-toolbar">
+            <label className="admin-search">
+              <span className="visually-hidden">Search people</span>
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search people by email"
+              />
+            </label>
+            <span className="admin-people-count">
+              {filteredMembers.length}
+              {search.trim() ? ` of ${members.length}` : ''} people
+            </span>
+          </div>
+
+          <div className="admin-table-wrap">
+            <table className="admin-table admin-table--org">
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Role</th>
+                  {FEATURE_COLUMNS.map((col) => (
+                    <th key={col.key}>{col.header}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {filteredMembers.map((r) => {
+                  const isSelf = r.userId === myProfile?.id
+                  return (
+                    <tr key={r.userId} className={isSelf ? 'admin-row--self' : undefined}>
+                      <td className="admin-user-cell">
+                        <span className="admin-user-email">{r.email}</span>
+                        {isSelf ? <span className="admin-badge">You</span> : null}
+                      </td>
+                      <td>
+                        <AdminSegmented
+                          options={ORG_ROLES}
+                          value={r.orgRole}
+                          onChange={(role) => void setOrgRole(r.userId, role)}
+                          readOnly={isSelf}
+                          saving={savingKey === `${r.userId}:role`}
+                          labels={{ student: 'Student', admin: 'Admin' }}
+                        />
+                      </td>
+                      {FEATURE_COLUMNS.map((col) => (
+                        <td key={col.key}>
+                          {col.comingSoon ? (
+                            <AdminToggle
+                              checked={false}
+                              onChange={() => undefined}
+                              comingSoon
+                            />
+                          ) : (
+                            <AdminToggle
+                              checked={Boolean(r.permissions?.[col.field])}
+                              onChange={(on) =>
+                                void setPermission(r.userId, { [col.field]: on })
+                              }
+                              readOnly={isSelf}
+                              disabled={!r.permissions}
+                              saving={savingKey === `${r.userId}:${col.key}`}
+                              labelOn={col.labelOn}
+                              labelOff={col.labelOff}
+                            />
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            {members.length === 0 ? (
+              <p className="admin-loading">No people yet — add someone to get started.</p>
+            ) : filteredMembers.length === 0 ? (
+              <p className="admin-loading">No people match “{search.trim()}”.</p>
+            ) : null}
+          </div>
+        </>
       )}
+
+      <InvitePeopleModal
+        open={inviteOpen}
+        busy={inviteBusy}
+        error={inviteErr}
+        onClose={() => {
+          if (!inviteBusy) setInviteOpen(false)
+        }}
+        onSubmit={handleInvite}
+      />
     </div>
   )
 }

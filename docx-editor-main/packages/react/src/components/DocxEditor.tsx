@@ -1792,6 +1792,25 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     };
   }, [state.isLoading]);
 
+  // Pin editorLeftPanel to the scrollport while the document scrolls. The panel
+  // lives inside the same overflow container (so it co-scrolls horizontally when
+  // narrow), so sticky + a measured height keep it visible and let its own
+  // overflow handle a long sections/outline list.
+  const [leftPanelHeightPx, setLeftPanelHeightPx] = useState(0);
+  useEffect(() => {
+    if (editorLeftPanel == null) {
+      setLeftPanelHeightPx(0);
+      return;
+    }
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const update = () => setLeftPanelHeightPx(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [editorLeftPanel, state.isLoading]);
+
   // Helper to get the active editor's view — returns HF editor view when in HF editing mode
   const getActiveEditorView = useCallback(() => {
     if (hfEditPosition && hfEditorRef.current) {
@@ -5324,7 +5343,14 @@ body { background: white; }
                         style={{
                           width: editorLeftPanelReservePx,
                           flexShrink: 0,
-                          alignSelf: 'stretch',
+                          alignSelf: 'flex-start',
+                          position: 'sticky',
+                          // Below the sticky horizontal ruler when present.
+                          top: showRuler ? 30 : 0,
+                          height:
+                            leftPanelHeightPx > 0
+                              ? Math.max(0, leftPanelHeightPx - (showRuler ? 30 : 0))
+                              : undefined,
                           display: 'flex',
                           flexDirection: 'column',
                           minHeight: 0,

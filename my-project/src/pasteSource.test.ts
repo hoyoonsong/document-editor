@@ -3,6 +3,7 @@ import {
   extractPasteSourceFromClipboard,
   extractPasteSourceFromClipboardHtml,
   friendlySiteLabel,
+  isAiAssistSourceUrl,
 } from './pasteSource'
 
 describe('extractPasteSourceFromClipboardHtml', () => {
@@ -54,5 +55,23 @@ describe('friendlySiteLabel', () => {
         'https://outlook.cloud.microsoft/mail/inbox/id/AAQkAGRk',
       ),
     ).toBe('outlook.cloud.microsoft')
+  })
+})
+
+describe('isAiAssistSourceUrl', () => {
+  it('flags common AI chat hosts', () => {
+    expect(isAiAssistSourceUrl('https://chatgpt.com/c/abc')).toBe(true)
+    expect(isAiAssistSourceUrl('https://chat.openai.com/c/abc')).toBe(true)
+    expect(isAiAssistSourceUrl('https://claude.ai/chat/xyz')).toBe(true)
+    expect(isAiAssistSourceUrl('https://gemini.google.com/app')).toBe(true)
+    expect(isAiAssistSourceUrl('https://www.perplexity.ai/search')).toBe(true)
+  })
+
+  it('does not flag ordinary sites or Google Docs', () => {
+    expect(isAiAssistSourceUrl('https://docs.google.com/document/d/abc')).toBe(
+      false,
+    )
+    expect(isAiAssistSourceUrl('https://www.nytimes.com/article')).toBe(false)
+    expect(isAiAssistSourceUrl(null)).toBe(false)
   })
 })

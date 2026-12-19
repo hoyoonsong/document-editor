@@ -1,14 +1,20 @@
 import { Link } from 'react-router-dom'
 import { useCallback, useState } from 'react'
+import { SettingsNav } from '../components/SettingsNav'
 import { supabase } from '../lib/supabaseClient'
 import { useAuth } from '../auth/AuthProvider'
+import { canUseWritingStyleMemory } from '../lib/planFeatures'
 
 type DriveFile = { id: string; name: string; mimeType?: string }
 
 const MAX_EXCERPT = 12000
 
 export function SettingsIntegrationsPage() {
-  const { session, user } = useAuth()
+  const { session, user, profile } = useAuth()
+  const styleMemory = canUseWritingStyleMemory({
+    tier: profile?.subscription_tier,
+    organizationId: profile?.organization_id,
+  })
   const [files, setFiles] = useState<DriveFile[]>([])
   const [loading, setLoading] = useState(false)
   const [ingesting, setIngesting] = useState(false)
@@ -60,7 +66,7 @@ export function SettingsIntegrationsPage() {
   }, [token])
 
   const ingest = useCallback(async () => {
-    if (!token || !user?.id) return
+    if (!token || !user?.id || !styleMemory) return
     const ids = Object.entries(selected)
       .filter(([, v]) => v)
       .map(([k]) => k)
@@ -93,7 +99,7 @@ export function SettingsIntegrationsPage() {
         style_corpus_updated_at: new Date().toISOString(),
       })
       .eq('id', user.id)
-  }, [token, user, selected])
+  }, [token, user, selected, styleMemory])
 
   const toggle = (id: string) => {
     setSelected((s) => ({ ...s, [id]: !s[id] }))
@@ -102,12 +108,25 @@ export function SettingsIntegrationsPage() {
   return (
     <div className="settings-page">
       <header className="settings-header">
-        <Link to="/">← Home</Link>
+        <Link to="/settings">← Settings</Link>
         <h1>Integrations</h1>
       </header>
 
+      <SettingsNav />
+
       <section className="settings-card">
         <h2>Google Drive — writing style samples</h2>
+        {!styleMemory ? (
+          <>
+            <p className="settings-copy">
+              Drive writing samples are part of writing-style memory on Max.
+            </p>
+            <Link className="lander-btn lander-btn--primary" to="/pricing">
+              See plans
+            </Link>
+          </>
+        ) : (
+          <>
         <p className="settings-copy">
           Pick Google Docs or text-like files. We store truncated excerpts as style reference for AI features (not foundation-model training).
         </p>
@@ -155,6 +174,8 @@ export function SettingsIntegrationsPage() {
             >
               {ingesting ? 'Saving excerpts…' : 'Import selected excerpts'}
             </button>
+          </>
+        )}
           </>
         )}
         {msg ? <p className="lander-hint">{msg}</p> : null}

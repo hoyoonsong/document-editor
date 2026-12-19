@@ -11,6 +11,8 @@ import {
 } from './lib/autofillClient'
 import {
   autofillInsertText,
+  caretIsInsideWord,
+  charsAroundCaret,
   getWordPrefixBefore,
 } from './lib/autofillWordGap'
 
@@ -62,8 +64,12 @@ function extractContext(state: EditorState): {
 
   if (linePrefix.trim().length < MIN_PREFIX_CHARS) return null
 
-  const suffixEnd = Math.min(state.doc.content.size, from + MAX_SUFFIX)
-  const suffix = state.doc.textBetween(from, suffixEnd, '\n')
+  const { charBefore, charAfter } = charsAroundCaret(state, from)
+  if (caretIsInsideWord(charBefore, charAfter)) return null
+
+  // Stay inside the current answer. Later questions are not continuation text.
+  const suffixEnd = Math.min($from.end(), from + MAX_SUFFIX)
+  const suffix = state.doc.textBetween(from, suffixEnd, '')
 
   return { prefix, suffix, from, ok: true }
 }
@@ -221,6 +227,8 @@ export function createDocxAutofillPlugin(
       decorations(state) {
         const pluginState = autofillKey.getState(state)
         if (!pluginState?.suggestion) return DecorationSet.empty
+        const { charBefore, charAfter } = charsAroundCaret(state, pluginState.from)
+        if (caretIsInsideWord(charBefore, charAfter)) return DecorationSet.empty
 
         const decos: Decoration[] = [
           Decoration.widget(

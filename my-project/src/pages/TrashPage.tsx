@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import { DocumentCardPreview } from "../components/DocumentCardPreview";
 import { useDocumentCardPreviews } from "../hooks/useDocumentCardPreviews";
 import { restoreDocument, trashPurgeLabel } from "../lib/documents";
+import { adminConsoleHref } from "../lib/padderHosts";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -101,19 +102,21 @@ export function TrashPage() {
                 Plan: {profile?.subscription_tier ?? "free"}
               </span>
               {profile?.subscription_tier === "free" ? (
-                <Link className="lander-btn lander-btn--gold" to="/dashboard">
+                <Link className="lander-btn lander-btn--gold" to="/pricing">
                   Upgrade
                 </Link>
               ) : null}
-              <Link
-                className="lander-btn lander-btn--ghost"
-                to="/settings/integrations"
-              >
-                Integrations
+              <Link className="lander-btn lander-btn--ghost" to="/settings">
+                Settings
               </Link>
               {profile?.role === "admin" || profile?.role === "superadmin" ? (
-                <Link className="lander-btn lander-btn--ghost" to="/admin">
+                <a className="lander-btn lander-btn--ghost" href={adminConsoleHref()}>
                   Admin
+                </a>
+              ) : null}
+              {profile?.role === "superadmin" ? (
+                <Link className="lander-btn lander-btn--ghost" to="/superadmin">
+                  Super admin
                 </Link>
               ) : null}
               <button

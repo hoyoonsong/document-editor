@@ -146,6 +146,7 @@ The app depends on the editor packages via local `file:` paths in `my-project/pa
 - Paste-source tracking requires the Chrome extension (or clipboard HTML metadata when available) — not all browsers expose source URLs.
 - Real-time collaboration is limited to cursor hints and shared editing via Supabase sync, not full OT/CRDT.
 - The AI report shows process signals, not definitive authorship proof.
+- Watermark checks on the AI report use Unicode/format scanning locally; Claude/OpenAI statistical detectors require private-preview API access and do not cover Gemini text today.
 - Editor fidelity targets Word/ECMA-376 but inherits upstream rendering gaps from the EigenPal engine.
 
 ---
@@ -232,7 +233,7 @@ This is an individual project. No team members contributed code; AI tools (above
 
 1. **Paste-source tracking needs a Chrome extension.** Browsers do not expose “which tab did this copy come from?” on paste for security reasons; clipboard HTML sometimes embeds a URL, but that is unreliable. A Manifest V3 extension records the source tab at copy time — without it, external pastes may still be flagged as external, but often without an attributable URL. Other approaches (reading other tabs, hooking the OS clipboard globally) would be invasive or outright disallowed.
 
-2. **The AI report is a process log, not proof of authorship.** It shows paste events, agent sessions, and Tab-accepted autofill when instrumentation fired — not everything a student did. Someone can type manually, paste plain text with no URL, use ChatGPT in another window without copying through the extension, or accept AI help outside Jocument. The report is meant to support classroom conversation, not serve as forensic evidence.
+2. **The AI report is a process log, not proof of authorship.** It shows paste events, agent sessions, Tab-accepted autofill, and watermark checks when instrumentation fired — not everything a student did. Someone can type manually, paste plain text with no URL, use ChatGPT in another window without copying through the extension, or accept AI help outside Jocument. Provider text watermarks (Claude SynthID-Text, OpenAI textGrain) need each company’s detector key; absence of a mark does not prove human authorship. The report is meant to support classroom conversation, not serve as forensic evidence.
 
 3. **Transparency can slide into a panopticon.** Logging paste sources, agent threads, and accepted autofill creates a visible audit trail — useful for trust in a classroom, but also the feeling of being watched while you write. Bentham’s panopticon works because the observed person never knows when they’re seen; here, students know the report exists even when a teacher isn’t looking. That can nudge people toward “compliance writing” (avoiding paste, avoiding the agent, performing originality) instead of honest drafting and revision. Jocument is built for disclosure and conversation between student and instructor, not continuous monitoring — but any system that records writing process has to take that chilling effect seriously, and the author doesn’t pretend this tension is fully solved.
 

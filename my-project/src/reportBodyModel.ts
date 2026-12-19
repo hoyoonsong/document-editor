@@ -363,6 +363,21 @@ export type ReportPasteRange = {
   sourceLabel?: string
 }
 
+export type ReportWatermarkRange = {
+  start: number
+  end: number
+  label: string
+}
+
+export type ReportTextOverlayPart = {
+  text: string
+  flagged: boolean
+  watermark?: boolean
+  sourceUrl?: string
+  sourceLabel?: string
+  watermarkLabel?: string
+}
+
 export function pasteRangesFromSegments(
   segments: {
     text: string
@@ -403,12 +418,7 @@ export function splitPieceByPasteRanges(
   globalStart: number,
   text: string,
   pasteRanges: ReportPasteRange[],
-): {
-  text: string
-  flagged: boolean
-  sourceUrl?: string
-  sourceLabel?: string
-}[] {
+): ReportTextOverlayPart[] {
   if (!text) return []
   const g0 = globalStart
   const g1 = globalStart + text.length
@@ -424,12 +434,7 @@ export function splitPieceByPasteRanges(
 
   if (hits.length === 0) return [{ text, flagged: false }]
 
-  const out: {
-    text: string
-    flagged: boolean
-    sourceUrl?: string
-    sourceLabel?: string
-  }[] = []
+  const out: ReportTextOverlayPart[] = []
   let pos = g0
   for (const h of hits) {
     if (pos < h.s) {
@@ -448,6 +453,79 @@ export function splitPieceByPasteRanges(
   }
   if (pos < g1) {
     out.push({ text: text.slice(pos - g0), flagged: false })
+  }
+  return out
+}
+
+function splitUnflaggedByWatermarks(
+  globalStart: number,
+  text: string,
+  watermarkRanges: ReportWatermarkRange[],
+): ReportTextOverlayPart[] {
+  if (!text) return []
+  const g0 = globalStart
+  const g1 = globalStart + text.length
+  const hits = watermarkRanges
+    .map((r) => ({
+      s: Math.max(r.start, g0),
+      e: Math.min(r.end, g1),
+      label: r.label,
+    }))
+    .filter((r) => r.s < r.e)
+    .sort((a, b) => a.s - b.s)
+
+  if (hits.length === 0) return [{ text, flagged: false }]
+
+  const out: ReportTextOverlayPart[] = []
+  let pos = g0
+  for (const h of hits) {
+    if (pos < h.s) {
+      out.push({
+        text: text.slice(pos - g0, h.s - g0),
+        flagged: false,
+      })
+    }
+    out.push({
+      text: text.slice(h.s - g0, h.e - g0),
+      flagged: false,
+      watermark: true,
+      watermarkLabel: h.label,
+    })
+    pos = h.e
+  }
+  if (pos < g1) {
+    out.push({ text: text.slice(pos - g0), flagged: false })
+  }
+  return out
+}
+
+/**
+ * Paste highlights win over Unicode watermark highlights on overlap.
+ */
+export function splitPieceByOverlays(
+  globalStart: number,
+  text: string,
+  pasteRanges: ReportPasteRange[],
+  watermarkRanges: ReportWatermarkRange[],
+): ReportTextOverlayPart[] {
+  const pasteParts = splitPieceByPasteRanges(globalStart, text, pasteRanges)
+  if (watermarkRanges.length === 0) return pasteParts
+
+  const out: ReportTextOverlayPart[] = []
+  let cursor = globalStart
+  for (const part of pasteParts) {
+    if (part.flagged || !part.text) {
+      out.push(part)
+      cursor += part.text.length
+      continue
+    }
+    const wmParts = splitUnflaggedByWatermarks(
+      cursor,
+      part.text,
+      watermarkRanges,
+    )
+    out.push(...wmParts)
+    cursor += part.text.length
   }
   return out
 }

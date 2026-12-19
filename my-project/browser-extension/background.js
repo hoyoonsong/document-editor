@@ -1,15 +1,20 @@
-importScripts('applicant-profile.js', 'form-page-label.js')
+importScripts('applicant-profile.js', 'form-page-label.js', 'answer-match.js')
 
-/** @typedef {{ url: string, title: string, hostname: string, copiedAt: number, tabId?: number }} CopyEntry */
+/** @typedef {{ url: string, title: string, hostname: string, copiedAt: number, text?: string, tabId?: number }} CopyEntry */
 
 const STORAGE_KEY = 'pasteSourceCopies'
 const SESSION_LATEST_KEY = 'pasteSourceLatest'
 const JOCUMENT_SESSION_KEY = 'jocumentSession'
 const FORM_DOC_MAP_KEY = 'jocumentFormDocMap'
 const FORM_TAB_AI_KEY = 'jocumentFormTabAiNames'
+const REJECTED_SIMILAR_KEY = 'padderRejectedSimilar.v1'
+const ANSWER_MATCH_CACHE_KEY = 'padderAnswerMatchCache.v5'
+const SAVE_JUDGE_CACHE_KEY = 'padderSaveJudgeCache.v2'
 const PREFERRED_APP_ORIGIN_KEY = 'preferredAppOrigin'
+const DISABLED_HOSTS_KEY = 'padderDisabledHosts'
 const MAX_ENTRIES = 40
-const VERSION = '0.3.26'
+const MAX_COPY_TEXT = 4000
+const VERSION = '0.3.27'
 const LOCAL_APP_PORTS = [5176, 5175, 5173, 5174, 3000]
 /** Re-fetch admin feature toggles at most this often. */
 const FEATURE_PERMS_TTL_MS = 30_000
@@ -243,6 +248,9 @@ async function recordCopyEntry(msg, sender) {
 
   const copiedAt = typeof msg.copiedAt === 'number' ? msg.copiedAt : Date.now()
   const dedupeKey = tabId ?? url
+  const rawText = typeof msg.text === 'string' ? msg.text : ''
+  const text = rawText.replace(/\s+/g, ' ').trim().slice(0, MAX_COPY_TEXT)
+
   const prev = recentByTab.get(dedupeKey)
   const recentSameUrl = entries.find(
     (e) => e.url === url && Math.abs(copiedAt - e.copiedAt) < COPY_DEDUPE_MS,
@@ -251,6 +259,11 @@ async function recordCopyEntry(msg, sender) {
     recentSameUrl ||
     (prev && prev.url === url && Math.abs(copiedAt - prev.at) < COPY_DEDUPE_MS)
   ) {
+    // A later copy/cut/keyup in the same burst may carry the selected text.
+    if (text && recentSameUrl && !recentSameUrl.text) {
+      recentSameUrl.text = text
+      await persistEntries()
+    }
     recentByTab.set(dedupeKey, { url, at: copiedAt })
     return { ok: true, entryCount: entries.length, deduped: true }
   }
@@ -268,6 +281,7 @@ async function recordCopyEntry(msg, sender) {
     copiedAt,
     tabId,
   }
+  if (text) entry.text = text
   entry.title = entry.title.slice(0, 500)
 
   entries = [
@@ -336,6 +350,36 @@ function plainNeopplyText(value) {
     .trim()
 }
 
+/** Prefer Neopply's own save time — never invent "now" when a real stamp exists. */
+function neopplyTimestamp(...candidates) {
+  for (const raw of candidates) {
+    if (raw == null || raw === '') continue
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw)
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const at = Date.parse(raw)
+      if (Number.isFinite(at) && at > 0) return at
+    }
+    if (raw && typeof raw === 'object') {
+      const nested = neopplyTimestamp(
+        raw.updated_at,
+        raw.updatedAt,
+        raw.created_at,
+        raw.createdAt,
+        raw.profile_updated_at,
+        raw.profileUpdatedAt,
+        raw.last_updated_at,
+        raw.lastUpdatedAt,
+        raw.answered_at,
+        raw.answeredAt,
+      )
+      if (nested) return nested
+    }
+  }
+  return 0
+}
+
 function neopplyChoiceText(entry) {
   if (typeof entry === 'string') return entry.trim()
   if (entry && typeof entry === 'object' && entry.__other === true) {
@@ -344,24 +388,117 @@ function neopplyChoiceText(entry) {
   return ''
 }
 
+function normalizeNeopplyLabel(value) {
+  return plainNeopplyText(value)
+    .toLowerCase()
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Neopply builder chrome — not a real applicant-facing question. */
+function isNeopplyBuilderChromeLabel(label) {
+  const n = normalizeNeopplyLabel(label)
+  if (!n) return true
+  if (/^(if\s*\/?\s*then|if\s*then)(required)?$/.test(n)) return true
+  if (/^if\s*\/?\s*then/.test(n) && /required/.test(n)) return true
+  if (/\b\d+\s*branches?\b/.test(n)) return true
+  if (/\bfollow[- ]?ups?\b/.test(n)) return true
+  if (
+    /^(dropdown|long text|short text|multiple choice|multi select|checkbox|checkboxes|file upload|conditional|section|page)(\s|$)/.test(
+      n,
+    )
+  ) {
+    return true
+  }
+  if (
+    /^(answer|answer choices?|choices?|options?|field|your answer|input|textarea|text|search|query|other)$/.test(
+      n,
+    )
+  ) {
+    return true
+  }
+  if (/^(max|min)\s*(words?|chars?|characters?|length)$/.test(n)) return true
+  if (/^(word|character|char)\s*limits?$/.test(n)) return true
+  if (/^(req|required|optional|mandatory)$/.test(n)) return true
+  if (/^(max|min)\s*(words?|chars?|characters?):?\s*\d*$/.test(n)) return true
+  return false
+}
+
+function isNeopplyBuilderChromeValue(value) {
+  const n = normalizeNeopplyLabel(value)
+  return /^(dropdown|long text|short text|multiple choice|multi select|checkbox|checkboxes|file upload|conditional|section|page|branch|follow up)$/.test(
+    n,
+  )
+}
+
+function isNeopplyMetadataField(field) {
+  const type = String(field?.type || '').toLowerCase()
+  if (
+    /^(info|static|html|content|divider|header|heading|instruction|description|display|helper|media|image|video|page_break|pagebreak|spacer)$/.test(
+      type,
+    )
+  ) {
+    return true
+  }
+  return isNeopplyBuilderChromeLabel(neopplyFieldLabel(field))
+}
+
+function neopplyFieldLabel(field) {
+  if (!field || typeof field !== 'object') return ''
+  const nested = [
+    field.question,
+    field.title,
+    field.prompt,
+    field.label,
+    field.text,
+    field.content,
+    field.props?.question,
+    field.props?.title,
+    field.props?.label,
+    field.settings?.question,
+    field.settings?.title,
+    field.settings?.label,
+    field.config?.question,
+    field.config?.title,
+    field.config?.label,
+    // Last resort — often builder chrome like "If / ThenRequired"
+    field.name,
+  ]
+  for (const candidate of nested) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      const text = plainNeopplyText(candidate)
+      if (text && !isNeopplyBuilderChromeLabel(text)) return text
+    }
+    if (candidate && typeof candidate === 'object') {
+      const fromObj = plainNeopplyText(
+        candidate.question || candidate.title || candidate.label || candidate.text || '',
+      )
+      if (fromObj && !isNeopplyBuilderChromeLabel(fromObj)) return fromObj
+    }
+  }
+  return ''
+}
+
 function neopplyAnswerObservation(field, value, answeredAt) {
-  const label = plainNeopplyText(field.label || field.name || '')
+  if (isNeopplyMetadataField(field)) return null
+  const label = neopplyFieldLabel(field)
   if (!label || value == null || value === '') return null
   const type = String(field.type || '').toLowerCase()
-  const at = Date.parse(answeredAt)
-  const updatedAt = Number.isFinite(at) ? at : Date.now()
+  const updatedAt = neopplyTimestamp(answeredAt, value, field) || 0
   const options = Array.isArray(field.options)
     ? field.options.map((item) => plainNeopplyText(item)).filter(Boolean).slice(0, 40)
     : []
 
-  if (type === 'checkbox' || type === 'select' || type === 'multiple_choice' || type === 'conditional') {
+  if (type === 'checkbox' || type === 'select' || type === 'multiple_choice') {
     let selected = []
     if (typeof value === 'boolean') selected = [value ? 'Yes' : 'No']
     else if (typeof value === 'string' && value.trim()) selected = [value.trim()]
     else if (Array.isArray(value)) selected = value.map(neopplyChoiceText).filter(Boolean)
     else selected = [neopplyChoiceText(value)].filter(Boolean)
+    selected = selected.filter((item) => item && !isNeopplyBuilderChromeValue(item))
     if (selected.length === 0) return null
-    return {
+    const row = {
       label,
       question: label,
       value: selected.join(', '),
@@ -370,8 +507,9 @@ function neopplyAnswerObservation(field, value, answeredAt) {
       selected,
       source: 'neopply',
       hostname: 'neopply.com',
-      updatedAt,
     }
+    if (updatedAt) row.updatedAt = updatedAt
+    return row
   }
 
   let text = ''
@@ -390,15 +528,17 @@ function neopplyAnswerObservation(field, value, answeredAt) {
     }
   }
   if (!text || text.startsWith('data:')) return null
-  return {
+  if (isNeopplyBuilderChromeValue(text)) return null
+  const row = {
     label,
     question: label,
     value: text.slice(0, 4000),
     kind: 'text',
     source: 'neopply',
     hostname: 'neopply.com',
-    updatedAt,
   }
+  if (updatedAt) row.updatedAt = updatedAt
+  return row
 }
 
 function walkNeopplyFields(fields, answers, answeredAt, out) {
@@ -412,13 +552,18 @@ function walkNeopplyFields(fields, answers, answeredAt, out) {
       continue
     }
     if (type === 'conditional' || Array.isArray(item.branches)) {
+      // Gate controls are often named "If / ThenRequired" — only keep a real
+      // question label. Always walk branch fields for the actual prompts.
       const key = typeof item.key === 'string' ? item.key : item.id
       if (key && Object.prototype.hasOwnProperty.call(answers, key)) {
-        const obs = neopplyAnswerObservation(item, answers[key], answeredAt)
-        if (obs) out.push(obs)
+        const gateLabel = neopplyFieldLabel(item)
+        if (gateLabel && !isNeopplyBuilderChromeLabel(gateLabel)) {
+          const obs = neopplyAnswerObservation(item, answers[key], answeredAt)
+          if (obs) out.push(obs)
+        }
       }
       for (const branch of item.branches || []) {
-        walkNeopplyFields(branch?.fields, answers, answeredAt, out)
+        walkNeopplyFields(branch?.fields || branch?.items, answers, answeredAt, out)
       }
       continue
     }
@@ -433,18 +578,20 @@ function walkNeopplyFields(fields, answers, answeredAt, out) {
 function profileObservationsFromNeopply(profile, updatedAt) {
   if (!profile || typeof profile !== 'object') return []
   const out = []
+  const stamp = neopplyTimestamp(updatedAt, profile) || 0
   const push = (label, value, slot) => {
     const text = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
     if (!text) return
-    out.push({
+    const row = {
       label,
       value: text,
       slot,
       source: 'neopply',
       hostname: 'neopply.com',
       kind: 'text',
-      updatedAt,
-    })
+    }
+    if (stamp) row.updatedAt = stamp
+    out.push(row)
   }
   const full =
     profile.full_name ||
@@ -524,23 +671,53 @@ async function importNeopplyAccount(accessToken) {
       for (const row of rows) {
         if (!row || typeof row !== 'object') continue
         const answers = row.answers && typeof row.answers === 'object' ? row.answers : {}
-        const answeredAt = typeof row.answered_at === 'string' ? row.answered_at : ''
-        const at = Date.parse(answeredAt)
+        // Prefer Neopply's own answered/updated/created stamps — never Date.now() on sync.
+        const answeredAt =
+          neopplyTimestamp(row.answered_at, row.updated_at, row.created_at, row) || 0
         if (answers.profile && typeof answers.profile === 'object') {
           observations.push(
             ...profileObservationsFromNeopply(
               answers.profile,
-              Number.isFinite(at) ? at : Date.now(),
+              answeredAt || undefined,
             ),
           )
         }
-        walkNeopplyFields(row.fields, answers, answeredAt, observations)
+        walkNeopplyFields(row.fields, answers, answeredAt || undefined, observations)
       }
       if (snapshot && typeof snapshot === 'object') {
-        observations.push(...profileObservationsFromNeopply(snapshot, Date.now()))
+        // Use Neopply's own profile/save timestamps — never Date.now() on sync.
+        const oldestPast = rows.reduce((min, row) => {
+          const at = neopplyTimestamp(row?.answered_at, row)
+          return at ? Math.min(min, at) : min
+        }, Number.POSITIVE_INFINITY)
+        const snapAt =
+          neopplyTimestamp(snapshot) ||
+          (Number.isFinite(oldestPast) ? oldestPast : 0)
+        observations.push(...profileObservationsFromNeopply(snapshot, snapAt || undefined))
       }
       if (observations.length > 0) {
         await self.PadderApplicantProfile.rememberObservations(observations, { force: true })
+      }
+      // Drop prior Neopply builder-chrome rows ("If / ThenRequired", "Dropdown · 2 branches…").
+      try {
+        const profile = await self.PadderApplicantProfile.readProfile()
+        const junkIds = []
+        for (const answer of profile?.answers || []) {
+          if (!answer || answer.source !== 'neopply') continue
+          const label = answer.label || answer.question || ''
+          const value = answer.value || answer.answer || ''
+          if (
+            isNeopplyBuilderChromeLabel(label) ||
+            isNeopplyBuilderChromeValue(value)
+          ) {
+            if (answer.id) junkIds.push(answer.id)
+          }
+        }
+        for (const id of junkIds) {
+          await self.PadderApplicantProfile.forgetFact('answer', id)
+        }
+      } catch {
+        /* best-effort cleanup */
       }
       neopplyImportedToken = token
       neopplyImportedAt = Date.now()
@@ -673,16 +850,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: 'invalid session' })
           return
         }
-        // A handoff that races ahead of the profile load must not wipe the name.
-        if (!session.displayName) {
-          const prev = await getJocumentSession()
+        // A handoff that races ahead of the profile load must not wipe the name / plan.
+        const prev = await getJocumentSession()
+        if (prev && prev.userId === session.userId) {
           if (
-            prev &&
-            prev.userId === session.userId &&
+            !session.displayName &&
             typeof prev.displayName === 'string' &&
             prev.displayName.trim()
           ) {
             session.displayName = prev.displayName.trim()
+          }
+          if (
+            session.subscriptionTier === 'free' &&
+            (prev.subscriptionTier === 'plus' ||
+              prev.subscriptionTier === 'premium' ||
+              prev.subscriptionTier === 'max' ||
+              prev.subscriptionTier === 'enterprise') &&
+            !msg.subscriptionTier
+          ) {
+            session.subscriptionTier = prev.subscriptionTier
           }
         }
         // Prefer a fresh DB read; fall back to handoff payload if offline.
@@ -728,11 +914,84 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         displayName,
         appOrigin,
         expiresAt: session?.expiresAt ?? null,
+        subscriptionTier: session?.subscriptionTier || 'free',
         featurePermissions: perms,
         canUseAiAutofill: canUseAiAutofill(perms),
         canUseAiAgent: canUseAiAgent(perms),
         canViewAiReport: canViewAiReport(perms),
       })
+    })()
+    return true
+  }
+
+  if (msg?.type === 'GET_SITE_ENABLED') {
+    void (async () => {
+      const hostname =
+        typeof msg.hostname === 'string' ? msg.hostname.trim().toLowerCase() : ''
+      if (!hostname) {
+        sendResponse({ ok: true, enabled: true, hostname: '' })
+        return
+      }
+      const data = await chrome.storage.local.get(DISABLED_HOSTS_KEY)
+      const disabled = Array.isArray(data[DISABLED_HOSTS_KEY])
+        ? data[DISABLED_HOSTS_KEY]
+        : []
+      const enabled = !disabled.includes(hostname)
+      sendResponse({ ok: true, enabled, hostname })
+    })()
+    return true
+  }
+
+  if (msg?.type === 'SET_SITE_ENABLED') {
+    void (async () => {
+      const hostname =
+        typeof msg.hostname === 'string' ? msg.hostname.trim().toLowerCase() : ''
+      if (!hostname) {
+        sendResponse({ ok: false, error: 'missing hostname' })
+        return
+      }
+      const enabled = msg.enabled !== false
+      const data = await chrome.storage.local.get(DISABLED_HOSTS_KEY)
+      const prev = Array.isArray(data[DISABLED_HOSTS_KEY])
+        ? data[DISABLED_HOSTS_KEY]
+        : []
+      const next = enabled
+        ? prev.filter((h) => h !== hostname)
+        : [...new Set([...prev, hostname])]
+      await chrome.storage.local.set({ [DISABLED_HOSTS_KEY]: next })
+      sendResponse({ ok: true, enabled, hostname })
+    })()
+    return true
+  }
+
+  if (msg?.type === 'LIST_COPY_HISTORY') {
+    void (async () => {
+      await ensureLoaded()
+      sendResponse({
+        ok: true,
+        copies: entries.slice(0, MAX_ENTRIES).map((e) => ({
+          url: e.url,
+          title: e.title || '',
+          hostname: e.hostname || '',
+          copiedAt: e.copiedAt,
+          text: typeof e.text === 'string' ? e.text : '',
+        })),
+      })
+    })()
+    return true
+  }
+
+  if (msg?.type === 'CLEAR_COPY_HISTORY') {
+    void (async () => {
+      await ensureLoaded()
+      entries = []
+      await persistEntries()
+      try {
+        await chrome.storage.session.remove(SESSION_LATEST_KEY)
+      } catch {
+        /* ignore */
+      }
+      sendResponse({ ok: true })
     })()
     return true
   }
@@ -1007,20 +1266,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const localLen = localPlain.trim().length
             let pulledText = false
 
-            // Only adopt cloud section text when it has real content, or when
-            // local is already empty. An empty ## section match must NOT wipe
-            // a good local/form draft (heading-only / structure-mismatch cases).
-            if (typeof sectionPlain === 'string' && sectionPlain.trim()) {
+            // User cleared this field: keep the blank unless the document now
+            // has different text (they rewrote the section in Padder).
+            const liveLen = liveFieldText.trim().length
+            if (keepExplicitBlank(hit, sectionPlain) && !liveLen) {
+              plaintext = ''
+              html = plainTextToFormHtml('')
+              pulledText = true
+            } else if (typeof sectionPlain === 'string' && sectionPlain.trim()) {
               plaintext = sectionPlain
               html = plainTextToFormHtml(sectionPlain)
               pulledText = true
             } else if (
               typeof sectionPlain === 'string' &&
               !sectionPlain.trim() &&
-              !localLen
+              !localLen &&
+              !liveLen
             ) {
+              // Empty document section only wins when the field/draft is also empty.
+              // A just-populated similar answer must stay visible until sync lands.
               plaintext = ''
               html = plainTextToFormHtml('')
+              pulledText = true
+            } else if (
+              typeof sectionPlain === 'string' &&
+              !sectionPlain.trim() &&
+              liveLen
+            ) {
+              plaintext = liveFieldText
+              html = plainTextToFormHtml(liveFieldText)
               pulledText = true
             }
             // Do NOT dump the whole pagePlain into a single field when the
@@ -1057,13 +1331,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                   : baseHtml
             }
             if ((pulledText || relevant.length > 0) && fieldKey && hit) {
+              const pulledPlain = plaintext ?? hit.plaintext ?? ''
+              const pulledState = blankDraftState(
+                hit,
+                pulledPlain,
+                Boolean(hit.explicitBlank) && !String(pulledPlain).trim(),
+              )
               map[fieldKey] = {
                 ...hit,
-                plaintext: plaintext ?? hit.plaintext ?? '',
+                plaintext: pulledState.plaintext,
                 html: html ?? hit.html,
                 comments: comments ?? hit.comments,
+                explicitBlank: pulledState.explicitBlank,
+                clearedPlaintext: pulledState.clearedPlaintext,
                 updatedAt: Date.now(),
               }
+              plaintext = pulledState.plaintext
               await setFormDocMap(map)
             }
           }
@@ -1080,6 +1363,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         plaintext,
         html,
         comments,
+        explicitBlank: Boolean(
+          (fieldKey && (await getFormDocMap())[fieldKey]?.explicitBlank) ||
+            hit?.explicitBlank,
+        ),
       })
     })()
     return true
@@ -1091,6 +1378,120 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const prefix = typeof msg.pagePrefix === 'string' ? msg.pagePrefix : ''
         const result = await pullFormPageDrafts(prefix)
         sendResponse(result)
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  /**
+   * Write HTML into a CKEditor 5 instance in the page's MAIN world.
+   * Isolated content scripts cannot see element.ckeditorInstance — this can.
+   */
+  if (msg?.type === 'CKEDITOR_SET_DATA') {
+    void (async () => {
+      try {
+        const tabId = sender.tab?.id
+        const marker = typeof msg.marker === 'string' ? msg.marker : ''
+        const html = typeof msg.html === 'string' ? msg.html : ''
+        if (!tabId || !marker) {
+          sendResponse({ ok: false, error: 'missing tab or marker' })
+          return
+        }
+        const results = await chrome.scripting.executeScript({
+          target: { tabId, allFrames: true },
+          world: 'MAIN',
+          args: [marker, html],
+          func: (writeMarker, writeHtml) => {
+            const escape =
+              typeof CSS !== 'undefined' && CSS.escape
+                ? CSS.escape
+                : (s) => String(s).replace(/["\\]/g, '\\$&')
+            const el = document.querySelector(
+              `[data-padder-target="${escape(writeMarker)}"]`,
+            )
+            if (!el) return { ok: false, reason: 'no-el' }
+
+            const add = (nodes, node) => {
+              if (node && node.nodeType === 1 && !nodes.includes(node)) nodes.push(node)
+            }
+            const nodes = []
+            add(nodes, el)
+            add(nodes, el.closest?.('.ck-editor__editable'))
+            add(nodes, el.closest?.('ca-ckeditor'))
+            add(nodes, el.closest?.('.ck-editor'))
+            const scope =
+              el.closest?.('ca-ckeditor, .ck-editor') || el.parentElement || el
+            add(nodes, scope)
+            scope?.querySelectorAll?.(
+              '.ck-editor__editable, [contenteditable="true"]',
+            ).forEach((n) => add(nodes, n))
+
+            let editor = null
+            for (const node of nodes) {
+              if (node.ckeditorInstance?.setData) {
+                editor = node.ckeditorInstance
+                break
+              }
+            }
+            if (!editor) {
+              for (const node of document.querySelectorAll('.ck-editor__editable')) {
+                if (!node.ckeditorInstance?.setData) continue
+                if (el === node || el.contains?.(node) || node.contains?.(el)) {
+                  editor = node.ckeditorInstance
+                  break
+                }
+              }
+            }
+            if (!editor) return { ok: false, reason: 'no-editor' }
+
+            editor.setData(writeHtml || '')
+            // Explicit blank: setData('') sometimes leaves a ghost paragraph.
+            if (!writeHtml) {
+              try {
+                const left = String(editor.getData?.() || '')
+                  .replace(/<[^>]+>/g, '')
+                  .replace(/&nbsp;/gi, ' ')
+                  .trim()
+                if (left) {
+                  editor.model.change((writer) => {
+                    const root = editor.model.document.getRoot()
+                    if (root) writer.remove(writer.createRangeIn(root))
+                  })
+                }
+              } catch {
+                try {
+                  editor.setData('')
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
+            try {
+              editor.updateSourceElement?.()
+            } catch {
+              /* ignore */
+            }
+            try {
+              const root =
+                editor.ui?.getEditableElement?.() ||
+                editor.editing?.view?.getDomRoot?.()
+              if (root) {
+                root.dispatchEvent(new Event('input', { bubbles: true }))
+                root.dispatchEvent(new Event('change', { bubbles: true }))
+              }
+            } catch {
+              /* ignore */
+            }
+            return { ok: true, len: String(editor.getData?.() || '').length }
+          },
+        })
+        const hit = (results || []).find((r) => r?.result?.ok)
+        sendResponse(hit?.result || results?.[0]?.result || { ok: false })
       } catch (err) {
         sendResponse({
           ok: false,
@@ -1123,22 +1524,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           refreshNeopplyFromTabs(),
           new Promise((resolve) => setTimeout(resolve, 2500)),
         ])
-        const profile = await self.PadderApplicantProfile.readProfile()
+        // Include saved form-doc drafts in history (same merge autofill uses).
+        const profile = await profileWithSavedAnswers()
+        const documents = buildSavedDocumentIndex(await getFormDocMap())
         const sync = await chrome.storage.local.get(NEOPPLY_SYNC_KEY)
         const trackingEnabled = await self.PadderApplicantProfile.isTrackingEnabled()
-        const map = await getFormDocMap()
-        for (const answer of profile.answers || []) {
-          if (!answer || answer.corrected || (answer.kind && answer.kind !== 'text')) continue
-          const draft = answer.fieldKey ? map[answer.fieldKey] : null
-          if (draft && typeof draft.plaintext === 'string' && draft.plaintext.trim()) {
-            answer.value = draft.plaintext
-            answer.answer = draft.plaintext
-            if (answer.source !== 'neopply') answer.source = 'doc'
-          }
-        }
         sendResponse({
           ok: true,
           profile,
+          documents,
           trackingEnabled,
           neopplySync: sync?.[NEOPPLY_SYNC_KEY] || null,
         })
@@ -1172,15 +1566,75 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'PLAN_FORM_AUTOFILL') {
     void (async () => {
       try {
-        const profile = await self.PadderApplicantProfile.readProfile()
-        const plan = self.PadderApplicantProfile.planAutofill(profile, {
+        const profile = await profileWithSavedAnswers()
+        const request = {
           texts: Array.isArray(msg.texts) ? msg.texts : [],
           choices: Array.isArray(msg.choices) ? msg.choices : [],
-        })
-        sendResponse({ ok: true, ...plan })
+        }
+        const plan = self.PadderApplicantProfile.planAutofill(profile, request)
+        const matched = await matchPlanWithAi(profile, request, plan)
+        const rejected = await readRejectedSimilar()
+        sendResponse({ ok: true, ...filterRejectedPlan(matched, request, rejected) })
       } catch (err) {
         sendResponse({
           ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'MATCH_FORM_QUESTION') {
+    void (async () => {
+      try {
+        const profile = await profileWithSavedAnswers()
+        const label = typeof msg.label === 'string' ? msg.label : ''
+        const payload = self.PadderAnswerMatch.matchPayload(profile, {
+          texts: [{ label, current: '' }],
+          choices: [],
+        })
+        if (payload.questions.length === 0 || payload.answers.length === 0) {
+          sendResponse({ ok: true, match: null })
+          return
+        }
+        const matches = await requestAnswerMatches(payload)
+        const match = self.PadderAnswerMatch.bestQuestionMatch(profile, { label }, matches)
+        const rejected = await readRejectedSimilar()
+        if (match && isRejectedSimilar(rejected, label, match.value)) {
+          sendResponse({ ok: true, match: null })
+          return
+        }
+        sendResponse({ ok: true, match })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          match: null,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'REFINE_FORM_ANSWER') {
+    void (async () => {
+      try {
+        const result = await requestAnswerRefine({
+          question: typeof msg.question === 'string' ? msg.question : '',
+          previousQuestion:
+            typeof msg.previousQuestion === 'string' ? msg.previousQuestion : '',
+          answer: typeof msg.answer === 'string' ? msg.answer : '',
+        })
+        sendResponse({
+          ok: Boolean(result.text),
+          text: result.text || '',
+          error: result.error || null,
+        })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          text: '',
           error: err instanceof Error ? err.message : String(err),
         })
       }
@@ -1208,8 +1662,40 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     void (async () => {
       try {
         const observations = Array.isArray(msg.fields) ? msg.fields : []
-        const profile = await self.PadderApplicantProfile.rememberObservations(observations)
-        sendResponse({ ok: true, profile })
+        // Explicit popup "Save details" / user corrections skip the AI gate —
+        // the judge was dropping real answers (amounts, dates, etc.) as "not reusable".
+        const approved =
+          msg.skipJudge === true
+            ? observations.filter((obs) => obs && typeof obs === 'object')
+            : await filterObservationsWithSaveJudge(observations)
+        const profile = await self.PadderApplicantProfile.rememberObservations(approved, {
+          force: msg.skipJudge === true,
+        })
+        sendResponse({
+          ok: true,
+          profile,
+          received: observations.length,
+          saved: approved.length,
+        })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'REJECT_SIMILAR_ANSWER') {
+    void (async () => {
+      try {
+        await rememberRejectedSimilar(
+          typeof msg.label === 'string' ? msg.label : '',
+          typeof msg.value === 'string' ? msg.value : '',
+          true,
+        )
+        sendResponse({ ok: true })
       } catch (err) {
         sendResponse({
           ok: false,
@@ -1295,7 +1781,135 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     void (async () => {
       try {
         const profile = await self.PadderApplicantProfile.clearProfile()
+        // Form-doc drafts are merged into Saved details on read — tombstone those
+        // labels too or Clear looks broken after reload.
+        try {
+          const map = await getFormDocMap()
+          const labels = []
+          const valuesByLabel = {}
+          for (const [key, entry] of Object.entries(map || {})) {
+            if (!entry || typeof entry !== 'object') continue
+            if (key.startsWith('__') || key.startsWith('page:') || key.startsWith('host:')) continue
+            const label = typeof entry.label === 'string' ? entry.label.trim() : ''
+            const text = typeof entry.plaintext === 'string' ? entry.plaintext.trim() : ''
+            if (!label) continue
+            labels.push(label)
+            if (text) valuesByLabel[label] = text
+          }
+          if (labels.length > 0) {
+            await self.PadderApplicantProfile.forgetAnswerLabels(labels, valuesByLabel)
+          }
+        } catch {
+          /* ignore map read failures */
+        }
         sendResponse({ ok: true, profile })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'GET_TAB_FORM_REPORT') {
+    void (async () => {
+      try {
+        const hostname =
+          typeof msg.hostname === 'string' ? msg.hostname.trim().toLowerCase() : ''
+        const pagePath =
+          typeof msg.pagePath === 'string' && msg.pagePath ? msg.pagePath : '/'
+        if (!hostname) {
+          sendResponse({ ok: true, documentId: null })
+          return
+        }
+        const map = await getFormDocMap()
+        const hostHit = map[hostMapKey(hostname)]
+        const pageKey = formPageKey(hostname, pagePath)
+        const pageHit =
+          map[`page:${pageKey}`] ||
+          map[pageKey] ||
+          null
+        let documentId =
+          (typeof pageHit?.documentId === 'string' && pageHit.documentId) ||
+          (typeof hostHit?.documentId === 'string' && hostHit.documentId) ||
+          null
+        let title =
+          (typeof pageHit?.title === 'string' && pageHit.title) ||
+          (typeof hostHit?.title === 'string' && hostHit.title) ||
+          null
+        if (!documentId) {
+          for (const val of Object.values(map)) {
+            if (!val || typeof val !== 'object') continue
+            if (
+              typeof val.hostname === 'string' &&
+              val.hostname.toLowerCase() === hostname &&
+              typeof val.documentId === 'string' &&
+              val.documentId
+            ) {
+              documentId = val.documentId
+              if (!title && typeof val.title === 'string') title = val.title
+              break
+            }
+          }
+        }
+        sendResponse({
+          ok: true,
+          documentId,
+          title,
+          hostname,
+          pagePath: normalizePagePath(pagePath),
+        })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          documentId: null,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (msg?.type === 'GET_AI_USAGE') {
+    void (async () => {
+      try {
+        const session = await refreshJocumentSessionIfNeeded()
+        if (!session?.accessToken || !session.userId) {
+          sendResponse({ ok: false, error: 'Not signed in' })
+          return
+        }
+        const [autofillRows, agentRows] = await Promise.all([
+          supabaseRpc(session, 'check_autofill_quota', {
+            p_user_id: session.userId,
+          }),
+          supabaseRpc(session, 'check_agent_quota', {
+            p_user_id: session.userId,
+          }),
+        ])
+        const autofill = Array.isArray(autofillRows) ? autofillRows[0] : autofillRows
+        const agent = Array.isArray(agentRows) ? agentRows[0] : agentRows
+        const mapQuota = (row) => {
+          if (!row || typeof row !== 'object') return null
+          const used = Number(row.used_this_month)
+          const limit = Number(row.monthly_limit)
+          const remaining = Number(row.remaining)
+          if (!Number.isFinite(used) || !Number.isFinite(limit)) return null
+          return {
+            used,
+            limit,
+            remaining: Number.isFinite(remaining)
+              ? remaining
+              : Math.max(0, limit - used),
+          }
+        }
+        sendResponse({
+          ok: true,
+          autofill: mapQuota(autofill),
+          agent: mapQuota(agent),
+          subscriptionTier: session.subscriptionTier || 'free',
+        })
       } catch (err) {
         sendResponse({
           ok: false,
@@ -1353,10 +1967,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             : typeof prev.pageKey === 'string'
               ? prev.pageKey
               : undefined
+        const blankState = blankDraftState(
+          prev,
+          plaintext,
+          Boolean(msg.explicitBlank),
+        )
         map[fieldKey] = {
           ...prev,
           fieldKey,
-          plaintext,
+          plaintext: blankState.plaintext,
+          explicitBlank: blankState.explicitBlank,
+          clearedPlaintext: blankState.clearedPlaintext,
           ...(typeof html === 'string' ? { html } : {}),
           ...(comments ? { comments } : {}),
           title:
@@ -1388,19 +2009,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         await setFormDocMap(map)
         const label = typeof msg.label === 'string' ? msg.label : prev.label
+        if (label && blankState.explicitBlank && blankState.clearedPlaintext) {
+          void rememberRejectedSimilar(label, blankState.clearedPlaintext, false)
+        }
         if (label && plaintext.trim()) {
-          void self.PadderApplicantProfile.rememberObservations([
-            {
-              label,
-              value: plaintext,
-              hostname: hostname || '',
-              source: /neopply/i.test(hostname || '') ? 'neopply' : 'fill',
-              fieldKey,
-              documentId:
-                typeof msg.documentId === 'string' ? msg.documentId : prev.documentId || '',
-              kind: 'text',
-            },
-          ])
+          const obs = {
+            label,
+            value: plaintext,
+            hostname: hostname || '',
+            source: /neopply/i.test(hostname || '') ? 'neopply' : 'fill',
+            fieldKey,
+            documentId:
+              typeof msg.documentId === 'string' ? msg.documentId : prev.documentId || '',
+            kind: 'text',
+            corrected: true,
+          }
+          void filterObservationsWithSaveJudge([obs]).then((approved) => {
+            if (approved.length === 0) return
+            void self.PadderApplicantProfile.rememberObservations(approved)
+          })
         }
         sendResponse({ ok: true })
       } catch (err) {
@@ -1562,6 +2189,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         })
         const html = typeof msg.html === 'string' ? msg.html : undefined
         const comments = normalizeFormComments(msg.comments)
+        const currentBlank = blankDraftState(
+          map[fieldKey] || prev,
+          plaintext,
+          Boolean(msg.explicitBlank),
+        )
         map[fieldKey] = {
           ...(map[fieldKey] || {}),
           documentId: ensured.documentId,
@@ -1570,7 +2202,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           pagePath,
           pageTitle,
           hostname,
-          plaintext,
+          plaintext: currentBlank.plaintext,
+          explicitBlank: currentBlank.explicitBlank,
+          clearedPlaintext: currentBlank.clearedPlaintext,
           ...(typeof html === 'string' ? { html } : {}),
           ...(comments ? { comments } : {}),
           label,
@@ -1592,6 +2226,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const nextPlain = fk === fieldKey ? plaintext : snapPlain
             const snapIdx =
               typeof raw.fieldIndex === 'number' ? raw.fieldIndex : null
+            const fieldBlank = blankDraftState(
+              prevField,
+              nextPlain,
+              Boolean(raw.cleared) ||
+                (fk === fieldKey && Boolean(msg.explicitBlank)),
+            )
             map[fk] = {
               ...prevField,
               documentId: ensured.documentId,
@@ -1600,7 +2240,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               pagePath,
               pageTitle,
               hostname,
-              plaintext: nextPlain,
+              plaintext: fieldBlank.plaintext,
+              explicitBlank: fieldBlank.explicitBlank,
+              clearedPlaintext: fieldBlank.clearedPlaintext,
               label:
                 typeof raw.label === 'string' && raw.label
                   ? formFieldLabel(raw.label)
@@ -1694,7 +2336,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({
             ok: false,
             permissionDenied: true,
-            error: 'AI autofill is disabled for this account',
+            error: 'Auto complete is disabled for this account',
           })
           return
         }
@@ -1845,6 +2487,17 @@ function normalizeJocumentSession(msg) {
     }
   }
   const featurePermissions = normalizeFeaturePermissions(msg.featurePermissions)
+  const tierRaw =
+    typeof msg.subscriptionTier === 'string'
+      ? msg.subscriptionTier.trim().toLowerCase()
+      : ''
+  const subscriptionTier =
+    tierRaw === 'plus' ||
+    tierRaw === 'premium' ||
+    tierRaw === 'max' ||
+    tierRaw === 'enterprise'
+      ? tierRaw
+      : 'free'
   return {
     accessToken,
     refreshToken:
@@ -1859,6 +2512,7 @@ function normalizeJocumentSession(msg) {
         ? msg.displayName.trim()
         : null,
     userId: typeof msg.userId === 'string' ? msg.userId : null,
+    subscriptionTier,
     featurePermissions,
     featurePermissionsFetchedAt: featurePermissions ? Date.now() : null,
     storedAt: Date.now(),
@@ -1870,6 +2524,59 @@ async function getJocumentSession() {
   const s = data[JOCUMENT_SESSION_KEY]
   if (!s || typeof s.accessToken !== 'string') return null
   return s
+}
+
+/**
+ * Refresh the stored web-app session.
+ * @param {{ force?: boolean }} [opts] force=true always hits the refresh endpoint.
+ * Returns null when refresh is required but fails (caller should treat as signed out).
+ */
+async function refreshJocumentSessionIfNeeded(opts = {}) {
+  const force = Boolean(opts?.force)
+  let session = await getJocumentSession()
+  if (!session?.accessToken) return null
+  const expiresAt = typeof session.expiresAt === 'number' ? session.expiresAt : 0
+  const skewMs = 90_000
+  const stillFresh = expiresAt > 0 && Date.now() < expiresAt - skewMs
+  if (!force && stillFresh) return session
+  if (!session.refreshToken || !session.supabaseUrl || !session.anonKey) {
+    // No refresh token — only usable while still fresh.
+    return stillFresh ? session : null
+  }
+  try {
+    const res = await fetch(
+      `${session.supabaseUrl}/auth/v1/token?grant_type=refresh_token`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: session.anonKey,
+        },
+        body: JSON.stringify({ refresh_token: session.refreshToken }),
+      },
+    )
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok || typeof json.access_token !== 'string') {
+      return stillFresh ? session : null
+    }
+    const next = {
+      ...session,
+      accessToken: json.access_token,
+      refreshToken:
+        typeof json.refresh_token === 'string' && json.refresh_token
+          ? json.refresh_token
+          : session.refreshToken,
+      expiresAt: json.expires_at
+        ? Number(json.expires_at) * 1000
+        : typeof json.expires_in === 'number'
+          ? Date.now() + json.expires_in * 1000
+          : Date.now() + 55 * 60 * 1000,
+    }
+    await chrome.storage.local.set({ [JOCUMENT_SESSION_KEY]: next })
+    return next
+  } catch {
+    return stillFresh ? session : null
+  }
 }
 
 function emailLocalPart(email) {
@@ -2086,6 +2793,75 @@ async function getFormDocMap() {
   return map && typeof map === 'object' ? map : {}
 }
 
+/** Index saved form docs for popup search (title + full content). */
+function buildSavedDocumentIndex(map) {
+  const byDoc = new Map()
+  const addTitle = (documentId, title) => {
+    if (!documentId || !title) return
+    const row = byDoc.get(documentId) || {
+      documentId,
+      titles: new Set(),
+      sections: [],
+      updatedAt: 0,
+    }
+    const clean = String(title).replace(/\s+/g, ' ').trim()
+    if (clean) row.titles.add(clean.slice(0, 160))
+    byDoc.set(documentId, row)
+  }
+
+  for (const [key, entry] of Object.entries(map || {})) {
+    if (!entry || typeof entry !== 'object') continue
+    const documentId = typeof entry.documentId === 'string' ? entry.documentId.trim() : ''
+    if (!documentId) continue
+
+    if (key.startsWith('host:') || key.startsWith('page:')) {
+      addTitle(documentId, entry.title || entry.tabLabel || entry.pageTitle)
+      const row = byDoc.get(documentId)
+      if (row) row.updatedAt = Math.max(row.updatedAt, Number(entry.updatedAt) || 0)
+      continue
+    }
+    if (key.startsWith('__')) continue
+
+    addTitle(documentId, entry.title)
+    addTitle(documentId, entry.pageTitle)
+    const row = byDoc.get(documentId) || {
+      documentId,
+      titles: new Set(),
+      sections: [],
+      updatedAt: 0,
+    }
+    const label = typeof entry.label === 'string' ? entry.label.trim() : ''
+    const text = typeof entry.plaintext === 'string' ? entry.plaintext.trim() : ''
+    if (label && text && !/^other\b/i.test(label)) {
+      row.sections.push({
+        label: label.slice(0, 220),
+        text: text.slice(0, 8000),
+        updatedAt: Number(entry.updatedAt) || 0,
+      })
+    }
+    row.updatedAt = Math.max(row.updatedAt, Number(entry.updatedAt) || 0)
+    byDoc.set(documentId, row)
+  }
+
+  return [...byDoc.values()]
+    .map((row) => {
+      const titles = [...row.titles].filter(Boolean)
+      const title = titles[0] || 'Saved form doc'
+      const content = row.sections.map((section) => `${section.label}\n${section.text}`).join('\n\n')
+      return {
+        documentId: row.documentId,
+        title,
+        titles,
+        content,
+        sections: row.sections.slice(0, 48),
+        updatedAt: row.updatedAt,
+      }
+    })
+    .filter((doc) => doc.content.trim() || doc.titles.length > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 80)
+}
+
 async function setFormDocMap(map) {
   await chrome.storage.local.set({ [FORM_DOC_MAP_KEY]: map })
 }
@@ -2126,6 +2902,571 @@ function formTabFingerprint(context) {
     String(context?.intro || '').slice(0, 400),
     questions.slice(0, 400),
   ].join('\n')
+}
+
+async function profileWithSavedAnswers() {
+  const profile = await self.PadderApplicantProfile.readProfile()
+  const forgotten = await self.PadderApplicantProfile.readForgotten()
+  const map = await getFormDocMap()
+  const normalizeLabel =
+    typeof self.PadderApplicantProfile.normalizeLabel === 'function'
+      ? self.PadderApplicantProfile.normalizeLabel
+      : (text) =>
+          String(text || '')
+            .toLowerCase()
+            .replace(/[^\w\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+  const slotForgotten = (key) =>
+    Boolean(key) && self.PadderApplicantProfile.isForgottenFact(forgotten, 'slot', key)
+
+  // Drop tombstoned slots/answers so Clear / individual delete stay cleared in UI.
+  if (profile.slots && typeof profile.slots === 'object') {
+    for (const key of Object.keys(profile.slots)) {
+      if (slotForgotten(key)) delete profile.slots[key]
+    }
+  }
+  profile.answers = (profile.answers || []).filter((answer) => {
+    if (!answer) return false
+    const id = answer.id || normalizeLabel(answer.label || answer.question || '')
+    if (id && self.PadderApplicantProfile.isForgottenFact(forgotten, 'answer', id)) return false
+    if (answer.slot && slotForgotten(answer.slot)) return false
+    return true
+  })
+
+  for (const answer of profile.answers || []) {
+    if (!answer || answer.corrected || (answer.kind && answer.kind !== 'text')) continue
+    const draft = answer.fieldKey ? map[answer.fieldKey] : null
+    if (draft && typeof draft.plaintext === 'string' && draft.plaintext.trim()) {
+      answer.value = draft.plaintext
+      answer.answer = draft.plaintext
+      if (answer.source !== 'neopply') answer.source = 'doc'
+    }
+  }
+
+  // Fold every saved form-doc section into history so autofill can see essays
+  // written in Padder even when the live form wording differs.
+  if (!Array.isArray(profile.answers)) profile.answers = []
+  const labelKey = (text) =>
+    String(text || '')
+      .toLowerCase()
+      .replace(/[^\w\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  const byLabel = new Map()
+  for (const row of profile.answers) {
+    const id = labelKey(row?.id) || labelKey(row?.label) || labelKey(row?.question)
+    if (id) byLabel.set(id, row)
+  }
+  for (const [key, entry] of Object.entries(map)) {
+    if (!entry || typeof entry !== 'object') continue
+    if (key.startsWith('__') || key.startsWith('page:') || key.startsWith('host:')) continue
+    const label = typeof entry.label === 'string' ? entry.label.trim() : ''
+    const text = typeof entry.plaintext === 'string' ? entry.plaintext.trim() : ''
+    if (!label || text.length < 12) continue
+    if (/^other\b/i.test(label)) continue
+    if (label.replace(/\s+/g, ' ').trim().toLowerCase() === text.replace(/\s+/g, ' ').trim().toLowerCase()) {
+      continue
+    }
+    const id = label
+      .toLowerCase()
+      .replace(/[^\w\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!id || id === 'other') continue
+    // Cleared Saved details must not reappear via form-doc merge.
+    if (self.PadderApplicantProfile.isForgottenFact(forgotten, 'answer', id)) continue
+    const existing = byLabel.get(id)
+    if (existing) {
+      const current = String(existing.value || existing.answer || '').trim()
+      if (text.length >= current.length) {
+        existing.value = text
+        existing.answer = text
+        existing.source = existing.source === 'neopply' ? 'neopply' : 'doc'
+        existing.fieldKey = typeof existing.fieldKey === 'string' && existing.fieldKey ? existing.fieldKey : key
+        existing.updatedAt = Math.max(Number(existing.updatedAt) || 0, Number(entry.updatedAt) || Date.now())
+      }
+      continue
+    }
+    const row = {
+      id,
+      label: label.slice(0, 220),
+      question: label.slice(0, 220),
+      value: text.slice(0, 4000),
+      answer: text.slice(0, 4000),
+      kind: 'text',
+      options: [],
+      selected: [],
+      slot: null,
+      source: 'doc',
+      fieldKey: key,
+      documentId: typeof entry.documentId === 'string' ? entry.documentId : '',
+      updatedAt: Number(entry.updatedAt) || Date.now(),
+    }
+    profile.answers.unshift(row)
+    byLabel.set(id, row)
+  }
+  if (profile.answers.length > 160) profile.answers.length = 160
+  return profile
+}
+
+async function canMatchAnswersWithAi() {
+  let session = await refreshJocumentSessionIfNeeded()
+  if (!session?.accessToken) return null
+  session = await ensureFeaturePermissions(session)
+  if (!canUseAiAutofill(session.featurePermissions)) return null
+  return session
+}
+
+function answerMatchCacheKey(payload) {
+  return JSON.stringify({
+    questions: (payload.questions || []).map((question) => [
+      question.kind,
+      question.label,
+      question.options,
+    ]),
+    answers: (payload.answers || []).map((answer) => [
+      answer.label,
+      answer.value,
+      answer.selected,
+    ]),
+  })
+}
+
+async function readAnswerMatchCache(key) {
+  const data = await chrome.storage.local.get(ANSWER_MATCH_CACHE_KEY)
+  const all = data[ANSWER_MATCH_CACHE_KEY]
+  if (!all || typeof all !== 'object') return null
+  const hit = all[key]
+  return Array.isArray(hit?.matches) ? hit.matches : null
+}
+
+async function writeAnswerMatchCache(key, matches) {
+  const data = await chrome.storage.local.get(ANSWER_MATCH_CACHE_KEY)
+  const all =
+    data[ANSWER_MATCH_CACHE_KEY] && typeof data[ANSWER_MATCH_CACHE_KEY] === 'object'
+      ? { ...data[ANSWER_MATCH_CACHE_KEY] }
+      : {}
+  all[key] = { matches, updatedAt: Date.now() }
+  const entries = Object.entries(all).sort(
+    (a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0),
+  )
+  const trimmed = Object.fromEntries(entries.slice(0, 40))
+  await chrome.storage.local.set({ [ANSWER_MATCH_CACHE_KEY]: trimmed })
+}
+
+async function postAnswerAiOnce(session, body) {
+  const errors = []
+  let saw401 = false
+  const localOrigin = await findReachableLocalOrigin()
+  if (localOrigin) {
+    try {
+      const res = await fetch(`${localOrigin}/api/match-form-answers`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.accessToken}`,
+          apikey: session.anonKey || '',
+        },
+        body: JSON.stringify(body),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok) return { ok: true, json }
+      if (res.status === 401) saw401 = true
+      errors.push(
+        typeof json.error === 'string' && json.error
+          ? json.error
+          : `local ${res.status}`,
+      )
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : 'local refine failed')
+    }
+  }
+  try {
+    const res = await fetch(`${session.supabaseUrl}/functions/v1/match-form-answers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: session.anonKey,
+        Authorization: `Bearer ${session.accessToken}`,
+      },
+      body: JSON.stringify(body),
+    })
+    const json = await res.json().catch(() => ({}))
+    if (res.ok) return { ok: true, json }
+    if (res.status === 401) saw401 = true
+    const detail =
+      typeof json.error === 'string' && json.error
+        ? json.error
+        : `cloud ${res.status}`
+    errors.push(detail)
+    return {
+      ok: false,
+      saw401,
+      json: {
+        error: saw401
+          ? 'Session expired — open Padder and sign in again'
+          : errors.filter(Boolean).join(' · ') || detail,
+      },
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : 'cloud refine failed')
+    return {
+      ok: false,
+      saw401,
+      json: {
+        error: errors.filter(Boolean).join(' · ') || 'Could not reach refine service',
+      },
+    }
+  }
+}
+
+async function postAnswerAi(session, body) {
+  let current = session
+  let result = await postAnswerAiOnce(current, body)
+  if (!result.ok && result.saw401) {
+    const refreshed = await refreshJocumentSessionIfNeeded({ force: true })
+    if (refreshed?.accessToken && refreshed.accessToken !== current.accessToken) {
+      current = refreshed
+      result = await postAnswerAiOnce(current, body)
+    }
+  }
+  return result.ok ? result.json : result.json
+}
+
+async function requestAnswerMatches(payload) {
+  const session = await canMatchAnswersWithAi()
+  if (!session) return null
+  const key = answerMatchCacheKey(payload)
+  const cached = await readAnswerMatchCache(key)
+  if (cached) return cached
+  const json = await postAnswerAi(session, {
+    questions: payload.questions,
+    answers: payload.answers,
+  })
+  if (!json || !Array.isArray(json.matches)) return null
+  await writeAnswerMatchCache(key, json.matches)
+  return json.matches
+}
+
+function saveJudgeCacheKey(item) {
+  return JSON.stringify({
+    k: String(item?.kind || 'text'),
+    l: String(item?.label || '').slice(0, 160).toLowerCase(),
+    v: String(item?.value || '').slice(0, 160).toLowerCase(),
+    h: String(item?.hostname || '').toLowerCase(),
+  })
+}
+
+async function readSaveJudgeCache(key) {
+  const data = await chrome.storage.local.get(SAVE_JUDGE_CACHE_KEY)
+  const all = data[SAVE_JUDGE_CACHE_KEY]
+  if (!all || typeof all !== 'object') return null
+  const hit = all[key]
+  if (!hit || typeof hit.save !== 'boolean') return null
+  return Boolean(hit.save)
+}
+
+async function writeSaveJudgeCache(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return
+  const data = await chrome.storage.local.get(SAVE_JUDGE_CACHE_KEY)
+  const all =
+    data[SAVE_JUDGE_CACHE_KEY] && typeof data[SAVE_JUDGE_CACHE_KEY] === 'object'
+      ? { ...data[SAVE_JUDGE_CACHE_KEY] }
+      : {}
+  const now = Date.now()
+  for (const entry of entries) {
+    if (!entry?.key || typeof entry.save !== 'boolean') continue
+    all[entry.key] = { save: entry.save, updatedAt: now }
+  }
+  const trimmed = Object.fromEntries(
+    Object.entries(all)
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+      .slice(0, 120),
+  )
+  await chrome.storage.local.set({ [SAVE_JUDGE_CACHE_KEY]: trimmed })
+}
+
+function isTrustedIdentityObservation(obs) {
+  if (!obs || typeof obs !== 'object') return false
+  const label = String(obs.label || obs.question || '').trim()
+  const value = String(
+    obs.value || (Array.isArray(obs.selected) ? obs.selected.join(', ') : ''),
+  ).trim()
+  if (!label || !value) return false
+  try {
+    const slot = self.PadderApplicantProfile.classifySlot({ ...obs, label, value })
+    return [
+      'email',
+      'phone',
+      'full_name',
+      'given_name',
+      'family_name',
+      'address',
+      'address_line1',
+      'address_line2',
+      'address_city',
+      'address_state',
+      'address_postal_code',
+      'address_country',
+      'school',
+      'major',
+      'organization',
+    ].includes(slot)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * AI gate for Saved details. Trusted identity slots skip the LLM.
+ * When AI is unavailable, fall back to heuristic-only remember (fail open).
+ */
+async function filterObservationsWithSaveJudge(observations) {
+  const list = Array.isArray(observations) ? observations.filter((obs) => obs && typeof obs === 'object') : []
+  if (list.length === 0) return []
+
+  const trusted = []
+  const candidates = []
+  for (const obs of list) {
+    if (
+      obs.source === 'neopply' ||
+      obs.manual === true ||
+      obs.corrected === true ||
+      isTrustedIdentityObservation(obs)
+    ) {
+      // Manual save + typed/chosen answers are intentional — do not AI-drop them.
+      trusted.push(obs)
+      continue
+    }
+    candidates.push(obs)
+  }
+  if (candidates.length === 0) return trusted
+
+  const session = await canMatchAnswersWithAi()
+  if (!session) return list
+
+  const decisionsByIndex = new Map()
+  const pending = []
+  const pendingKeys = []
+  const cacheData = await chrome.storage.local.get(SAVE_JUDGE_CACHE_KEY)
+  const cacheAll =
+    cacheData[SAVE_JUDGE_CACHE_KEY] && typeof cacheData[SAVE_JUDGE_CACHE_KEY] === 'object'
+      ? cacheData[SAVE_JUDGE_CACHE_KEY]
+      : {}
+  for (let i = 0; i < candidates.length; i += 1) {
+    const obs = candidates[i]
+    const label = String(obs.label || obs.question || '').trim()
+    const value = String(
+      obs.value || (Array.isArray(obs.selected) ? obs.selected.join(', ') : ''),
+    ).trim()
+    const item = {
+      index: i,
+      kind: String(obs.kind || 'text'),
+      label,
+      value,
+      options: Array.isArray(obs.options) ? obs.options.slice(0, 16) : [],
+      hostname: String(obs.hostname || ''),
+    }
+    const key = saveJudgeCacheKey(item)
+    const cached = cacheAll[key]
+    if (cached && typeof cached.save === 'boolean') {
+      decisionsByIndex.set(i, Boolean(cached.save))
+      continue
+    }
+    pending.push(item)
+    pendingKeys.push(key)
+  }
+
+  if (pending.length > 0) {
+    // Re-index pending items 0..n for the model, then map back.
+    const payloadItems = pending.map((item, index) => ({ ...item, index }))
+    const json = await postAnswerAi(session, {
+      mode: 'judge-save',
+      items: payloadItems.slice(0, 32),
+    })
+    const decisions = Array.isArray(json?.decisions) ? json.decisions : null
+    if (!decisions) {
+      // AI unreachable / old server — keep heuristic path.
+      return list
+    }
+    const cacheWrites = []
+    for (let p = 0; p < payloadItems.length; p += 1) {
+      const originalIndex = pending[p].index
+      const row = decisions.find((d) => Number(d?.index) === p)
+      const save = row?.save === true
+      decisionsByIndex.set(originalIndex, save)
+      cacheWrites.push({ key: pendingKeys[p], save })
+    }
+    await writeSaveJudgeCache(cacheWrites)
+  }
+
+  const approvedCandidates = candidates.filter((_, i) => decisionsByIndex.get(i) === true)
+  return [...trusted, ...approvedCandidates]
+}
+
+async function requestAnswerRefine(body) {
+  const question = typeof body?.question === 'string' ? body.question.trim() : ''
+  const answer = typeof body?.answer === 'string' ? body.answer.trim() : ''
+  if (!question || !answer) {
+    return { text: '', error: 'Missing question or answer to refine' }
+  }
+  let session = await canMatchAnswersWithAi()
+  if (!session) {
+    // One forced refresh before giving up — popup can look "signed in" with a stale token.
+    session = await refreshJocumentSessionIfNeeded({ force: true })
+    if (session?.accessToken) {
+      session = await ensureFeaturePermissions(session)
+      if (!canUseAiAutofill(session.featurePermissions)) session = null
+    } else {
+      session = null
+    }
+  }
+  if (!session) {
+    const signedIn = Boolean((await getJocumentSession())?.accessToken)
+    return {
+      text: '',
+      error: signedIn
+        ? 'AI refine is disabled for your account'
+        : 'Sign in to refine with AI',
+    }
+  }
+  const json = await postAnswerAi(session, { mode: 'refine', ...body })
+  if (!json) {
+    return { text: '', error: 'Could not reach refine service' }
+  }
+  // Older match-form-answers builds ignore mode:"refine" and return {matches:[]}.
+  if (typeof json.text !== 'string') {
+    return {
+      text: '',
+      error:
+        typeof json.error === 'string' && json.error
+          ? json.error
+          : 'Refine is unavailable on this server',
+    }
+  }
+  const text = json.text.trim()
+  if (!text) {
+    return {
+      text: '',
+      error:
+        typeof json.error === 'string' && json.error
+          ? json.error
+          : 'Refine returned nothing',
+    }
+  }
+  return { text }
+}
+
+function normalizeSimilarKey(label) {
+  return String(label || '')
+    .toLowerCase()
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function normalizeSimilarValue(value) {
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+async function readRejectedSimilar() {
+  const data = await chrome.storage.local.get(REJECTED_SIMILAR_KEY)
+  const raw = data?.[REJECTED_SIMILAR_KEY]
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+}
+
+async function rememberRejectedSimilar(label, value, rejectQuestion) {
+  const key = normalizeSimilarKey(label)
+  if (!key) return
+  const map = await readRejectedSimilar()
+  const list = Array.isArray(map[key]) ? map[key].slice() : []
+  const val = normalizeSimilarValue(value)
+  if (val && !list.includes(val)) list.push(val)
+  if (rejectQuestion && !list.includes('*')) list.push('*')
+  map[key] = list
+  await chrome.storage.local.set({ [REJECTED_SIMILAR_KEY]: map })
+}
+
+function isRejectedSimilar(rejected, label, value) {
+  const key = normalizeSimilarKey(label)
+  if (!key) return false
+  const list = rejected?.[key]
+  if (!Array.isArray(list) || list.length === 0) return false
+  if (list.includes('*')) return true
+  const val = normalizeSimilarValue(value)
+  return Boolean(val) && list.includes(val)
+}
+
+function blankDraftState(prev, plaintext, forceBlank) {
+  const next = typeof plaintext === 'string' ? plaintext : ''
+  if (next.trim()) {
+    return { plaintext: next, explicitBlank: false, clearedPlaintext: '' }
+  }
+  const prevPlain = typeof prev?.plaintext === 'string' ? prev.plaintext : ''
+  const explicitBlank = Boolean(
+    forceBlank || prev?.explicitBlank || prevPlain.trim(),
+  )
+  return {
+    plaintext: next,
+    explicitBlank,
+    clearedPlaintext: explicitBlank
+      ? prevPlain.trim()
+        ? prevPlain
+        : String(prev?.clearedPlaintext || '')
+      : '',
+  }
+}
+
+function keepExplicitBlank(entry, cloudPlain) {
+  if (!entry?.explicitBlank) return false
+  const cloud = String(cloudPlain || '')
+  if (!cloud.trim()) return true
+  const cleared = String(entry.clearedPlaintext || '')
+  return Boolean(cleared) && cloud.trim() === cleared.trim()
+}
+
+function filterRejectedPlan(plan, request, rejected) {
+  const texts = Array.isArray(plan?.texts) ? plan.texts : []
+  const partials = Array.isArray(plan?.partials) ? plan.partials : []
+  const fields = Array.isArray(request?.texts) ? request.texts : []
+  return {
+    ...plan,
+    texts: texts.filter((item) => {
+      const label = fields[item.index]?.label || ''
+      return !isRejectedSimilar(rejected, label, item.value)
+    }),
+    partials: partials.filter((item) => {
+      const label = item.label || fields[item.index]?.label || ''
+      return !isRejectedSimilar(rejected, label, item.value)
+    }),
+  }
+}
+
+async function matchPlanWithAi(profile, request, plan) {
+  const payload = self.PadderAnswerMatch.matchPayload(profile, request)
+  // Always score/filter through answer-match. Never ship the raw heuristic plan
+  // (that is how junk like "1" landed in roommate essays).
+  if (payload.questions.length === 0) {
+    return { texts: [], choices: [], partials: [] }
+  }
+  // null = AI unavailable (local offline fallback).
+  // [] = AI ran and found nothing fit — do not dump label-overlap junk.
+  let matches = null
+  if (payload.answers.length > 0) {
+    matches = await requestAnswerMatches(payload)
+  } else {
+    matches = []
+  }
+  return self.PadderAnswerMatch.applyAnswerMatches(
+    profile,
+    request,
+    plan,
+    matches,
+    (field) => self.PadderApplicantProfile.classifySlot(field),
+  )
 }
 
 async function requestFormTabSummary(session, context) {
@@ -3241,6 +4582,8 @@ function applyFormCommentsToHtml(html, threads) {
   return out
 }
 
+
+
 /**
  * Latest per-field text from the cloud document for this page.
  * Used to fill the form itself, without opening the extension editor.
@@ -3249,10 +4592,12 @@ function applyFormCommentsToHtml(html, threads) {
 async function pullFormPageDrafts(pagePrefix) {
   /** @type {Record<string, string>} */
   const drafts = {}
-  if (!pagePrefix) return { ok: true, drafts }
+  /** @type {Record<string, string>} */
+  const draftsByLabel = {}
+  if (!pagePrefix) return { ok: true, drafts, draftsByLabel }
   const map = await getFormDocMap()
   const session = await getJocumentSession()
-  if (!session?.accessToken) return { ok: true, drafts, needsAuth: true }
+  if (!session?.accessToken) return { ok: true, drafts, draftsByLabel, needsAuth: true }
 
   /** @type {Map<string, { documentId: string, tabId: string, fields: { key: string, label: string, entry: Record<string, unknown> }[] }>} */
   const groups = new Map()
@@ -3287,13 +4632,48 @@ async function pullFormPageDrafts(pagePrefix) {
     for (const field of group.fields) {
       if (!field.label) continue
       const sectionPlain = extractFormSectionPlain(pagePlain, field.label)
-      if (typeof sectionPlain !== 'string' || !sectionPlain.trim()) continue
+      // null = heading missing (do not wipe). '' = explicit blank (clear the box).
+      if (typeof sectionPlain !== 'string') continue
       drafts[field.key] = sectionPlain
-      if (field.entry.plaintext !== sectionPlain) {
+      if (field.label) {
+        draftsByLabel[field.label] = sectionPlain
+        const base = String(field.label).replace(/\s*\(\d+\)\s*$/, '').trim()
+        if (base) draftsByLabel[base] = sectionPlain
+      }
+      if (keepExplicitBlank(field.entry, sectionPlain)) {
+        drafts[field.key] = ''
+        if (field.label) {
+          draftsByLabel[field.label] = ''
+          const base = String(field.label).replace(/\s*\(\d+\)\s*$/, '').trim()
+          if (base) draftsByLabel[base] = ''
+        }
+        if (field.entry.plaintext !== '' || !field.entry.explicitBlank) {
+          map[field.key] = {
+            ...field.entry,
+            plaintext: '',
+            html: plainTextToFormHtml(''),
+            explicitBlank: true,
+            updatedAt: Date.now(),
+          }
+          changed = true
+        }
+        continue
+      }
+      const pulledBlank = blankDraftState(
+        field.entry,
+        sectionPlain,
+        Boolean(field.entry.explicitBlank) && !String(sectionPlain || '').trim(),
+      )
+      if (
+        field.entry.plaintext !== pulledBlank.plaintext ||
+        Boolean(field.entry.explicitBlank) !== pulledBlank.explicitBlank
+      ) {
         map[field.key] = {
           ...field.entry,
-          plaintext: sectionPlain,
-          html: plainTextToFormHtml(sectionPlain),
+          plaintext: pulledBlank.plaintext,
+          html: plainTextToFormHtml(pulledBlank.plaintext),
+          explicitBlank: pulledBlank.explicitBlank,
+          clearedPlaintext: pulledBlank.clearedPlaintext,
           updatedAt: Date.now(),
         }
         changed = true
@@ -3301,7 +4681,7 @@ async function pullFormPageDrafts(pagePrefix) {
     }
   }
   if (changed) await setFormDocMap(map)
-  return { ok: true, drafts }
+  return { ok: true, drafts, draftsByLabel }
 }
 
 function extractFormSectionPlain(pagePlain, label) {
@@ -3328,6 +4708,11 @@ function extractFormSectionPlain(pagePlain, label) {
   }
   return tryMatch(true) ?? tryMatch(false)
 }
+
+
+
+
+
 
 /** Combine per-field drafts into one page body with ## headings (oldest / top-of-page first). */
 function buildFormPagePlain(sections) {
@@ -3705,6 +5090,7 @@ async function syncFormPageFields(
       fieldKey: key,
       label: formFieldLabel(val.label || 'Field'),
       text: typeof val.plaintext === 'string' ? val.plaintext : '',
+      explicitBlank: Boolean(val.explicitBlank),
       order: fieldSortOrder(key, val.fieldIndex, val.order),
       comments: Array.isArray(val.comments) ? val.comments : undefined,
     })
@@ -3721,6 +5107,7 @@ async function syncFormPageFields(
       fieldKey: currentFieldKey,
       label: formFieldLabel(val.label || 'Field'),
       text: typeof val.plaintext === 'string' ? val.plaintext : '',
+      explicitBlank: Boolean(val.explicitBlank),
       order: fieldSortOrder(currentFieldKey, val.fieldIndex, val.order),
       comments: Array.isArray(val.comments) ? val.comments : undefined,
     })
@@ -3762,6 +5149,7 @@ async function syncFormPageFields(
     for (const section of sections) {
       const fromCloud = extractFormSectionPlain(pagePlain, section.label)
       if (
+        !section.explicitBlank &&
         !String(section.text || '').trim() &&
         typeof fromCloud === 'string' &&
         fromCloud.trim()
@@ -3904,38 +5292,60 @@ async function insertFlaggedPaste(session, { documentId, sourcePageUrl, pastedTe
   }
 }
 
-/** Platform autofill edge function — same body as autofillClient.requestAutofillCompletion. */
+/** Platform auto complete — local /api/autofill in dev, otherwise the edge function. */
 async function requestPlatformAutofill(session, { documentId, prefix, suffix }) {
-  const fnUrl = `${session.supabaseUrl}/functions/v1/autofill`
   const trimmedPrefix = String(prefix || '').slice(-1500)
   if (trimmedPrefix.trim().length < 10) {
     return { completion: null }
   }
-  const res = await fetch(fnUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: session.anonKey,
-      Authorization: `Bearer ${session.accessToken}`,
-    },
-    body: JSON.stringify({
-      documentId,
-      workspaceTabId: null,
-      prefix: trimmedPrefix,
-      suffix: String(suffix || '').slice(0, 200),
-    }),
-  })
-  const json = await res.json().catch(() => ({}))
-  if (res.status === 429) {
-    return { completion: null, quotaBlocked: true, quota: json.quota }
+  const payload = {
+    documentId,
+    workspaceTabId: null,
+    prefix: trimmedPrefix,
+    suffix: String(suffix || '').slice(0, 200),
   }
-  if (!res.ok) {
-    throw new Error(json.error || `autofill ${res.status}`)
+  const headers = {
+    'Content-Type': 'application/json',
+    apikey: session.anonKey,
+    Authorization: `Bearer ${session.accessToken}`,
   }
-  return {
-    completion: typeof json.completion === 'string' ? json.completion : null,
-    quota: json.quota,
+  const urls = []
+  try {
+    const appOrigin = await resolveAppOrigin(session)
+    if (isLocalhostOrigin(appOrigin)) {
+      urls.push(`${appOrigin.replace(/\/$/, '')}/api/autofill`)
+    }
+  } catch {
+    /* fall through to the hosted function */
   }
+  urls.push(`${session.supabaseUrl}/functions/v1/autofill`)
+
+  let lastError = null
+  for (const fnUrl of urls) {
+    try {
+      const res = await fetch(fnUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.status === 429) {
+        return { completion: null, quotaBlocked: true, quota: json.quota }
+      }
+      if (!res.ok) {
+        throw new Error(json.error || `auto complete ${res.status}`)
+      }
+      return {
+        completion: typeof json.completion === 'string' ? json.completion : null,
+        quota: json.quota,
+      }
+    } catch (err) {
+      lastError = err
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Auto complete failed')
 }
 
 /** Same as autofillClient.logAutofillAcceptance → ai_usage_events for the report. */

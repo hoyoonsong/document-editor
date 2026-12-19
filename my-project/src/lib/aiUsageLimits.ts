@@ -1,17 +1,26 @@
-export type SubscriptionTier = 'free' | 'premium' | 'enterprise'
+export type SubscriptionTier =
+  | 'free'
+  | 'plus'
+  | 'premium'
+  | 'max'
+  | 'enterprise'
 
-/** Must match `autofill_monthly_limit()` in 20250603200000_monthly_ai_quotas.sql */
+/** Must match `autofill_monthly_limit()` in 20250619010000_personal_plan_quotas.sql */
 export const AUTOFILL_MONTHLY_LIMITS: Record<SubscriptionTier, number> = {
-  free: 200,
-  premium: 1000,
-  enterprise: 2000,
+  free: 80,
+  plus: 320,
+  premium: 800,
+  max: 2000,
+  enterprise: 4000,
 }
 
-/** Must match `agent_monthly_unit_limit()` in 20250603200000_monthly_ai_quotas.sql */
+/** Must match `agent_monthly_unit_limit()` in 20250619010000_personal_plan_quotas.sql */
 export const AGENT_MONTHLY_UNIT_LIMITS: Record<SubscriptionTier, number> = {
-  free: 300,
-  premium: 2000,
-  enterprise: 3000,
+  free: 80,
+  plus: 320,
+  premium: 800,
+  max: 2000,
+  enterprise: 4000,
 }
 
 /** Must match `agent_usage_units()` divisor in 20250603200000_monthly_ai_quotas.sql */
@@ -23,18 +32,24 @@ export type AiQuota = {
   remaining: number
 }
 
-export function autofillMonthlyLimit(tier: string | null | undefined): number {
-  if (tier === 'premium' || tier === 'enterprise') {
-    return AUTOFILL_MONTHLY_LIMITS[tier]
+function knownTier(tier: string | null | undefined): SubscriptionTier {
+  if (
+    tier === 'plus' ||
+    tier === 'premium' ||
+    tier === 'max' ||
+    tier === 'enterprise'
+  ) {
+    return tier
   }
-  return AUTOFILL_MONTHLY_LIMITS.free
+  return 'free'
+}
+
+export function autofillMonthlyLimit(tier: string | null | undefined): number {
+  return AUTOFILL_MONTHLY_LIMITS[knownTier(tier)]
 }
 
 export function agentMonthlyUnitLimit(tier: string | null | undefined): number {
-  if (tier === 'premium' || tier === 'enterprise') {
-    return AGENT_MONTHLY_UNIT_LIMITS[tier]
-  }
-  return AGENT_MONTHLY_UNIT_LIMITS.free
+  return AGENT_MONTHLY_UNIT_LIMITS[knownTier(tier)]
 }
 
 /** Rough developer cost per active user at full monthly cap (order of magnitude). */
@@ -45,7 +60,7 @@ export function estimateMonthlyAiCostUsd(tier: SubscriptionTier): {
 } {
   const autofillCap = AUTOFILL_MONTHLY_LIMITS[tier]
   const agentCap = AGENT_MONTHLY_UNIT_LIMITS[tier]
-  // Groq llama-3.3-70b autofill ~$0.001 / completion (1.5k in + 80 out).
+  // Groq gpt-oss-120b auto complete ~$0.001 / completion (1.5k in + 80 out).
   const autofillUsd = Math.round(autofillCap * 0.001 * 100) / 100
   // OpenAI gpt-4o-mini agent ~$0.004 / unit (≈1.5k tokens in+out with tools).
   const agentUsd = Math.round(agentCap * 0.004 * 100) / 100

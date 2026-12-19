@@ -15,7 +15,7 @@ export interface Database {
           email: string | null
           full_name: string | null
           role: 'user' | 'admin' | 'superadmin'
-          subscription_tier: 'free' | 'premium' | 'enterprise'
+          subscription_tier: 'free' | 'plus' | 'premium' | 'max' | 'enterprise'
           stripe_customer_id: string | null
           stripe_subscription_id: string | null
           organization_id: string | null
@@ -30,7 +30,7 @@ export interface Database {
           email?: string | null
           full_name?: string | null
           role?: 'user' | 'admin' | 'superadmin'
-          subscription_tier?: 'free' | 'premium' | 'enterprise'
+          subscription_tier?: 'free' | 'plus' | 'premium' | 'max' | 'enterprise'
           stripe_customer_id?: string | null
           stripe_subscription_id?: string | null
           organization_id?: string | null
@@ -248,6 +248,54 @@ export interface Database {
           stripe_subscription_id: string | null
           created_at: string
         }
+        Insert: {
+          id?: string
+          name?: string
+          billing_contact_email?: string | null
+          seat_limit?: number | null
+          subscription_status?: string | null
+          stripe_customer_id?: string | null
+          stripe_subscription_id?: string | null
+        }
+        Update: Partial<Database['public']['Tables']['organizations']['Insert']>
+      }
+      organization_members: {
+        Row: {
+          id: string
+          org_id: string
+          user_id: string
+          role: 'admin' | 'student'
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          org_id: string
+          user_id: string
+          role: 'admin' | 'student'
+        }
+        Update: Partial<
+          Database['public']['Tables']['organization_members']['Insert']
+        >
+      }
+      organization_invites: {
+        Row: {
+          id: string
+          org_id: string
+          email: string
+          role: 'admin' | 'student'
+          invited_by: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          org_id: string
+          email: string
+          role: 'admin' | 'student'
+          invited_by?: string | null
+        }
+        Update: Partial<
+          Database['public']['Tables']['organization_invites']['Insert']
+        >
       }
       document_revisions: {
         Row: {
@@ -342,6 +390,42 @@ export interface Database {
           full_name: string | null
           created_at: string
         }[]
+      }
+      school_org_self_create: {
+        Args: { p_name?: string }
+        Returns: string
+      }
+      school_org_invite_members: {
+        Args: { p_org_id: string; p_invites: Json }
+        Returns: number
+      }
+      school_org_remove_invites: {
+        Args: { p_org_id: string; p_emails: string[] }
+        Returns: number
+      }
+      school_org_list_people: {
+        Args: { p_org_id: string }
+        Returns: {
+          email: string
+          role: string
+          status: string
+        }[]
+      }
+      school_org_accept_invite: {
+        Args: Record<string, never>
+        Returns: string | null
+      }
+      school_org_seat_summary: {
+        Args: { p_org_id: string }
+        Returns: {
+          member_count: number
+          invite_count: number
+          seat_count: number
+        }[]
+      }
+      school_org_set_member_role: {
+        Args: { p_org_id: string; p_user_id: string; p_role: string }
+        Returns: undefined
       }
       invite_document_member: {
         Args: {

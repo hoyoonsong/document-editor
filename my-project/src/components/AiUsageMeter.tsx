@@ -23,7 +23,7 @@ export function AiUsageMeter({
 
   const parts: string[] = []
   if (showAutofill && autofillQuota) {
-    parts.push(`Fill ${autofillQuota.used}/${autofillQuota.limit}`)
+    parts.push(`Auto complete ${autofillQuota.used}/${autofillQuota.limit}`)
   }
   if (agentQuota) {
     parts.push(`Agent ${agentQuota.used}/${agentQuota.limit}`)

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { ReportDocumentBody } from "../components/ReportDocumentBody";
 import { ReportPasteSources } from "../components/ReportPasteSources";
+import { ReportWatermarkSignals } from "../components/ReportWatermarkSignals";
 import { ReportAgentActivity } from "../components/ReportAgentActivity";
 import { ReportAutofillActivity } from "../components/ReportAutofillActivity";
 import { ReportInternalSection } from "../components/ReportInternalSection";
@@ -22,6 +23,16 @@ import {
 import { activePasteSourceUrls } from "../reportPlaintextSegments";
 import type { Json } from "../types/database";
 import { useAiReportAccess } from "../hooks/useAiReportAccess";
+import {
+  hashTextForWatermarkCache,
+  scanUnicodeWatermarks,
+} from "../lib/textWatermarkScan";
+import {
+  fetchProviderWatermarkScan,
+  type DetectWatermarksResult,
+  type WatermarkProviderResult,
+} from "../lib/watermarkDetect";
+import type { ReportWatermarkRange } from "../reportBodyModel";
 
 type FlaggedRow = {
   id: string;
@@ -94,6 +105,14 @@ export function DocumentReportPage() {
   );
   const [textSyncRevision, setTextSyncRevision] = useState<number | null>(null);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [providerWatermarkScan, setProviderWatermarkScan] =
+    useState<DetectWatermarksResult | null>(null);
+  const [watermarkScanning, setWatermarkScanning] = useState(false);
+  const watermarkCacheRef = useRef<{
+    key: string;
+    result: DetectWatermarksResult;
+  } | null>(null);
+  const watermarkAbortRef = useRef<AbortController | null>(null);
 
   const loadFlaggedEvents = useCallback(async () => {
     if (!documentId) return;
@@ -297,6 +316,126 @@ export function DocumentReportPage() {
     return activePasteSourceUrls(flat, recentFlagged);
   }, [bodyJsonForPreview, recentFlagged]);
 
+  const previewPlaintext = useMemo(
+    () => plainTextFromDocBodyJson(bodyJsonForPreview),
+    [bodyJsonForPreview],
+  );
+
+  const unicodeWatermarkScan = useMemo(
+    () => scanUnicodeWatermarks(previewPlaintext),
+    [previewPlaintext],
+  );
+
+  const watermarkRanges = useMemo<ReportWatermarkRange[]>(
+    () =>
+      unicodeWatermarkScan.spans.map((s) => ({
+        start: s.start,
+        end: s.end,
+        label: s.label,
+      })),
+    [unicodeWatermarkScan],
+  );
+
+  useEffect(() => {
+    if (!documentId) return;
+    const textHash = hashTextForWatermarkCache(previewPlaintext);
+    const cacheKey = `${documentId}:${textSyncRevision ?? "x"}:${textHash}`;
+    const cached = watermarkCacheRef.current;
+    if (cached?.key === cacheKey) {
+      setProviderWatermarkScan(cached.result);
+      setWatermarkScanning(false);
+      return;
+    }
+
+    watermarkAbortRef.current?.abort();
+    const ac = new AbortController();
+    watermarkAbortRef.current = ac;
+    setWatermarkScanning(true);
+
+    void (async () => {
+      try {
+        const result = await fetchProviderWatermarkScan({
+          text: previewPlaintext,
+          documentId,
+          signal: ac.signal,
+        });
+        if (ac.signal.aborted) return;
+        if (!result) {
+          setProviderWatermarkScan(null);
+          return;
+        }
+        watermarkCacheRef.current = { key: cacheKey, result };
+        setProviderWatermarkScan(result);
+      } finally {
+        if (!ac.signal.aborted) setWatermarkScanning(false);
+      }
+    })();
+
+    return () => {
+      ac.abort();
+    };
+  }, [documentId, previewPlaintext, textSyncRevision]);
+
+  const providerRows = useMemo<WatermarkProviderResult[]>(() => {
+    if (providerWatermarkScan?.providers?.length) {
+      return providerWatermarkScan.providers;
+    }
+    return [
+      {
+        id: "anthropic",
+        status: "unavailable",
+        detail: watermarkScanning
+          ? "Scanning…"
+          : "Claude detector not checked yet.",
+      },
+      {
+        id: "openai",
+        status: "unavailable",
+        detail: watermarkScanning
+          ? "Scanning…"
+          : "OpenAI detector not checked yet.",
+      },
+      {
+        id: "google",
+        status: "unavailable",
+        detail: "No public Gemini text watermark detector yet.",
+      },
+    ];
+  }, [providerWatermarkScan, watermarkScanning]);
+
+  const watermarkStatusValue = useMemo(() => {
+    const detectedProviders = providerRows.filter(
+      (p) => p.status === "detected",
+    ).length;
+    const unicodeCount = unicodeWatermarkScan.spans.length;
+    const total = detectedProviders + unicodeCount;
+    if (total > 0) return String(total);
+    const pending = providerRows.some(
+      (p) =>
+        p.status === "unavailable" ||
+        p.status === "insufficient_text" ||
+        watermarkScanning,
+    );
+    if (pending && detectedProviders === 0 && unicodeCount === 0) {
+      return "—";
+    }
+    return "0";
+  }, [providerRows, unicodeWatermarkScan.spans.length, watermarkScanning]);
+
+  const watermarkStatusLabel = useMemo(() => {
+    const detectedProviders = providerRows.filter(
+      (p) => p.status === "detected",
+    ).length;
+    const unicodeCount = unicodeWatermarkScan.spans.length;
+    if (detectedProviders + unicodeCount > 0) return "watermark findings";
+    if (watermarkScanning) return "scanning watermarks";
+    const anyPending = providerRows.some(
+      (p) => p.status === "unavailable" || p.status === "insufficient_text",
+    );
+    if (anyPending) return "detectors pending";
+    return "watermark findings";
+  }, [providerRows, unicodeWatermarkScan.spans.length, watermarkScanning]);
+
   const activeTabAgentMessageCount = useMemo(() => {
     const groups = groupAgentSessionsByTab({
       messages: agentMessages,
@@ -379,6 +518,17 @@ export function DocumentReportPage() {
               </span>
               <span className="report-status-card__label">agent messages</span>
             </div>
+            <div
+              className="report-status-card report-status-card--watermark"
+              aria-label="Watermark findings"
+            >
+              <span className="report-status-card__value">
+                {watermarkStatusValue}
+              </span>
+              <span className="report-status-card__label">
+                {watermarkStatusLabel}
+              </span>
+            </div>
           </div>
         </div>
       </header>
@@ -439,20 +589,33 @@ export function DocumentReportPage() {
               {activeViewTab === "document" ? (
                 <>
                   <p className="report-legend">
-                    <span className="report-legend__paste">
-                      Highlighted red
+                    <span className="report-legend__paste-ai">AI sources</span>{" "}
+                    (ChatGPT, Claude, etc.) are highlighted red.{" "}
+                    <span className="report-legend__paste-external">
+                      Other external pastes
                     </span>{" "}
-                    marks external pasted text — hover for the source site, click
-                    to open the source page. Unhighlighted text was typed or
-                    copied within the document.
+                    are amber.{" "}
+                    <span className="report-legend__watermark">
+                      Unicode / format marks
+                    </span>{" "}
+                    are violet — not the same as Claude/OpenAI statistical
+                    watermarks. Unhighlighted text was typed or copied within
+                    the document. Watermark checks are signals, not authorship
+                    proof.
                   </p>
                   <ReportPasteSources
                     events={recentFlagged}
                     activeSourceUrls={activePasteUrls}
                   />
+                  <ReportWatermarkSignals
+                    providers={providerRows}
+                    unicodeSpanCount={unicodeWatermarkScan.spans.length}
+                    scanning={watermarkScanning}
+                  />
                   <ReportDocumentBody
                     docBodyJson={bodyJsonForPreview}
                     recentFlagged={recentFlagged}
+                    watermarkRanges={watermarkRanges}
                   />
                 </>
               ) : (
@@ -482,7 +645,7 @@ export function DocumentReportPage() {
                   {documentId ? (
                     <>
                       <ReportInternalSection
-                        title="Autofill activity"
+                        title="Auto complete activity"
                         hint="Text the user accepted with Tab on the selected sidebar tab."
                         variant="autofill"
                         defaultExpanded={false}

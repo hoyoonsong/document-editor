@@ -392,9 +392,13 @@ export function executeFormAgentTool(
     }
     case 'scroll':
       return { data: 'Scroll not needed in form field editor.' }
+    case 'fetch_url':
+      return {
+        data: 'fetch_url runs on the server — no client action needed.',
+      }
     default:
       return {
-        error: `Tool "${toolName}" is not available in the form field editor. Use read_document, find_text, read_selection, or suggest_change.`,
+        error: `Tool "${toolName}" is not available in the form field editor. Use read_document, find_text, read_selection, suggest_change, or fetch_url.`,
       }
   }
 }

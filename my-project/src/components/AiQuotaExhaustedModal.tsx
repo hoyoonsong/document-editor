@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { openPremiumCheckout } from '../lib/aiCheckout'
+import { useEffect } from 'react'
+import { Link } from 'react-router-dom'
 
 export type AiQuotaFeature = 'autofill' | 'agent'
 
@@ -11,7 +11,7 @@ type Props = {
 }
 
 function featureLabel(feature: AiQuotaFeature): string {
-  return feature === 'autofill' ? 'inline autofill' : 'document tools in the assistant'
+  return feature === 'autofill' ? 'auto complete' : 'document tools in the assistant'
 }
 
 export function AiQuotaExhaustedModal({
@@ -20,34 +20,23 @@ export function AiQuotaExhaustedModal({
   onContinueWithoutTools,
   onClose,
 }: Props) {
-  const [checkoutBusy, setCheckoutBusy] = useState(false)
-  const [checkoutErr, setCheckoutErr] = useState<string | null>(null)
-
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !checkoutBusy) onClose()
+      if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, checkoutBusy, onClose])
+  }, [open, onClose])
 
   if (!open) return null
-
-  const handleUpgrade = async () => {
-    setCheckoutErr(null)
-    setCheckoutBusy(true)
-    const result = await openPremiumCheckout()
-    setCheckoutBusy(false)
-    if (!result.ok) setCheckoutErr(result.error)
-  }
 
   return (
     <div
       className="docs-modal-backdrop"
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !checkoutBusy) onClose()
+        if (e.target === e.currentTarget) onClose()
       }}
     >
       <div
@@ -63,23 +52,16 @@ export function AiQuotaExhaustedModal({
         <p className="docs-modal__message">
           You&apos;ve used your plan&apos;s AI allowance for this month. Upgrade for more{' '}
           {featureLabel(feature)}, or continue with a basic assistant that can chat but cannot use
-          document tools or inline autofill.
+          document tools or auto complete.
         </p>
-        {checkoutErr ? <p className="docs-modal__error">{checkoutErr}</p> : null}
         <div className="docs-modal__actions docs-modal__actions--stack">
-          <button
-            type="button"
-            className="docs-btn docs-btn--primary"
-            onClick={() => void handleUpgrade()}
-            disabled={checkoutBusy}
-          >
-            {checkoutBusy ? 'Opening checkout…' : 'Upgrade plan'}
-          </button>
+          <Link to="/pricing" className="docs-btn docs-btn--primary">
+            See plans
+          </Link>
           <button
             type="button"
             className="docs-btn"
             onClick={onContinueWithoutTools}
-            disabled={checkoutBusy}
           >
             Continue without tools
           </button>
@@ -87,7 +69,6 @@ export function AiQuotaExhaustedModal({
             type="button"
             className="docs-btn docs-btn--ghost"
             onClick={onClose}
-            disabled={checkoutBusy}
           >
             Not now
           </button>

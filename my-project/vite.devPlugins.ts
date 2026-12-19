@@ -9,9 +9,21 @@ import {
   type AutofillRequestBody,
 } from './server/autofill'
 import { assertOpenAiKeyForDev, loadOpenAiKey } from './server/loadOpenAiKey'
-import { assertGroqKeyForDev, loadGroqKey } from './server/loadGroqKey'
+import {
+  assertGroqKeyForDev,
+  loadGroqAutofillModel,
+  loadGroqKey,
+} from './server/loadGroqKey'
 import { suggestTitleFromExcerpt } from './server/suggestTitle'
 import { suggestFormTabName, type FormTabContext } from './server/suggestFormTab'
+import {
+  judgeSaveObservations,
+  matchFormAnswers,
+  refineFormAnswer,
+  type JudgeSaveInput,
+  type MatchFormAnswersInput,
+} from './server/matchFormAnswers'
+import { detectProviderWatermarks } from './server/detectWatermarks'
 
 function readJsonBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -115,10 +127,7 @@ function autofillDevPlugin(projectRoot: string): Plugin {
         try {
           const raw = await readJsonBody(req)
           const body = JSON.parse(raw) as AutofillRequestBody
-          const modelId =
-            env.GROQ_AUTOFILL_MODEL ??
-            process.env.GROQ_AUTOFILL_MODEL ??
-            'llama-3.3-70b-versatile'
+          const modelId = loadGroqAutofillModel(projectRoot, server.config.mode)
           const result = await runAutofillCompletion(
             body,
             userClient,
@@ -244,6 +253,109 @@ function suggestFormTabDevPlugin(projectRoot: string): Plugin {
           res.end(
             JSON.stringify({
               error: e instanceof Error ? e.message : 'Form tab name failed',
+            }),
+          )
+        }
+      })
+    },
+  }
+}
+
+function matchFormAnswersDevPlugin(projectRoot: string): Plugin {
+  return {
+    name: 'match-form-answers-dev-api',
+    configureServer(server) {
+      assertGroqKeyForDev(projectRoot, server.config.mode)
+      server.middlewares.use(async (req, res, next) => {
+        const url = req.url ?? ''
+        if (!url.startsWith('/api/match-form-answers')) return next()
+
+        const setCors = () => {
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.setHeader(
+            'Access-Control-Allow-Headers',
+            'authorization, content-type, apikey',
+          )
+        }
+
+        if (req.method === 'OPTIONS') {
+          setCors()
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.statusCode = 204
+          res.end()
+          return
+        }
+
+        if (req.method !== 'POST') return next()
+
+        const groqKey = loadGroqKey(projectRoot, server.config.mode)
+        if (!groqKey) {
+          res.statusCode = 500
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'GROQ_API_KEY not configured' }))
+          return
+        }
+
+        const env = loadEnv(server.config.mode, projectRoot, '')
+        const supabaseUrl = env.VITE_SUPABASE_URL
+        const anonKey = env.VITE_SUPABASE_ANON_KEY
+        if (!supabaseUrl || !anonKey) {
+          res.statusCode = 500
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'Supabase env not configured' }))
+          return
+        }
+
+        const authHeader = req.headers.authorization
+        if (!authHeader?.startsWith('Bearer ')) {
+          res.statusCode = 401
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'Unauthorized' }))
+          return
+        }
+
+        const userClient = createClient(supabaseUrl, anonKey, {
+          global: { headers: { Authorization: authHeader } },
+        })
+        const {
+          data: { user },
+          error: userErr,
+        } = await userClient.auth.getUser(authHeader.replace('Bearer ', ''))
+        if (userErr || !user) {
+          res.statusCode = 401
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'Invalid session' }))
+          return
+        }
+
+        setCors()
+        res.setHeader('Content-Type', 'application/json')
+        try {
+          const raw = await readJsonBody(req)
+          const body = JSON.parse(raw) as MatchFormAnswersInput &
+            JudgeSaveInput & {
+              mode?: string
+              question?: string
+              previousQuestion?: string
+              answer?: string
+            }
+          if (body.mode === 'refine') {
+            const text = await refineFormAnswer(body, groqKey)
+            res.end(JSON.stringify({ text }))
+            return
+          }
+          if (body.mode === 'judge-save') {
+            const decisions = await judgeSaveObservations(body, groqKey)
+            res.end(JSON.stringify({ decisions }))
+            return
+          }
+          const matches = await matchFormAnswers(body, groqKey)
+          res.end(JSON.stringify({ matches }))
+        } catch (e) {
+          res.statusCode = 500
+          res.end(
+            JSON.stringify({
+              error: e instanceof Error ? e.message : 'Answer match failed',
             }),
           )
         }
@@ -405,11 +517,122 @@ function agentChatDevPlugin(projectRoot: string): Plugin {
   }
 }
 
+function detectWatermarksDevPlugin(projectRoot: string): Plugin {
+  return {
+    name: 'detect-watermarks-dev-api',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const url = req.url ?? ''
+        if (!url.startsWith('/api/detect-watermarks')) return next()
+
+        const setCors = () => {
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.setHeader(
+            'Access-Control-Allow-Headers',
+            'authorization, content-type, apikey',
+          )
+        }
+
+        if (req.method === 'OPTIONS') {
+          setCors()
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.statusCode = 204
+          res.end()
+          return
+        }
+
+        if (req.method !== 'POST') return next()
+
+        setCors()
+        res.setHeader('Content-Type', 'application/json')
+
+        const env = loadEnv(server.config.mode, projectRoot, '')
+        const supabaseUrl = env.VITE_SUPABASE_URL
+        const anonKey = env.VITE_SUPABASE_ANON_KEY
+        if (!supabaseUrl || !anonKey) {
+          res.statusCode = 500
+          res.end(JSON.stringify({ error: 'Supabase env not configured' }))
+          return
+        }
+
+        const authHeader = req.headers.authorization
+        if (!authHeader?.startsWith('Bearer ')) {
+          res.statusCode = 401
+          res.end(JSON.stringify({ error: 'Unauthorized' }))
+          return
+        }
+
+        const userClient = createClient(supabaseUrl, anonKey, {
+          global: { headers: { Authorization: authHeader } },
+        })
+        const {
+          data: { user },
+          error: userErr,
+        } = await userClient.auth.getUser(authHeader.slice('Bearer '.length))
+        if (userErr || !user) {
+          res.statusCode = 401
+          res.end(JSON.stringify({ error: 'Invalid session' }))
+          return
+        }
+
+        try {
+          const raw = await readJsonBody(req)
+          const body = JSON.parse(raw) as { text?: string; documentId?: string }
+          if (typeof body.text !== 'string') {
+            res.statusCode = 400
+            res.end(JSON.stringify({ error: 'text required' }))
+            return
+          }
+
+          if (body.documentId && typeof body.documentId === 'string') {
+            const { data: docRow, error: docErr } = await userClient
+              .from('documents')
+              .select('id')
+              .eq('id', body.documentId)
+              .maybeSingle()
+            if (docErr || !docRow) {
+              res.statusCode = 404
+              res.end(JSON.stringify({ error: 'Document not found' }))
+              return
+            }
+          }
+
+          const result = await detectProviderWatermarks(body.text, {
+            anthropicKey:
+              env.ANTHROPIC_WATERMARK_DETECT_KEY ??
+              process.env.ANTHROPIC_WATERMARK_DETECT_KEY,
+            anthropicUrl:
+              env.ANTHROPIC_WATERMARK_DETECT_URL ??
+              process.env.ANTHROPIC_WATERMARK_DETECT_URL,
+            openaiKey:
+              env.OPENAI_WATERMARK_DETECT_KEY ??
+              process.env.OPENAI_WATERMARK_DETECT_KEY,
+            openaiUrl:
+              env.OPENAI_WATERMARK_DETECT_URL ??
+              process.env.OPENAI_WATERMARK_DETECT_URL,
+          })
+          res.end(JSON.stringify(result))
+        } catch (e) {
+          res.statusCode = 500
+          res.end(
+            JSON.stringify({
+              error:
+                e instanceof Error ? e.message : 'Watermark detection failed',
+            }),
+          )
+        }
+      })
+    },
+  }
+}
+
 export function devPlugins(projectRoot: string): Plugin[] {
   return [
     agentChatDevPlugin(projectRoot),
     autofillDevPlugin(projectRoot),
     suggestTitleDevPlugin(projectRoot),
     suggestFormTabDevPlugin(projectRoot),
+    matchFormAnswersDevPlugin(projectRoot),
+    detectWatermarksDevPlugin(projectRoot),
   ]
 }

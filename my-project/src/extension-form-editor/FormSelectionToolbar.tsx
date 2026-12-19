@@ -15,6 +15,8 @@ type CommentThread = {
 type Props = {
   editor: Editor | null
   onComment: () => void
+  onAgent?: () => void
+  agentEnabled?: boolean
 }
 
 type ToolbarPos = { top: number; left: number; place: 'above' | 'below' }
@@ -22,7 +24,12 @@ type ToolbarPos = { top: number; left: number; place: 'above' | 'below' }
 const TOOLBAR_H = 36
 const GAP = 10
 
-export function FormSelectionToolbar({ editor, onComment }: Props) {
+export function FormSelectionToolbar({
+  editor,
+  onComment,
+  onAgent,
+  agentEnabled = false,
+}: Props) {
   const [pos, setPos] = useState<ToolbarPos | null>(null)
   const [active, setActive] = useState({ bold: false, italic: false, underline: false })
   const [visible, setVisible] = useState(false)
@@ -159,6 +166,16 @@ export function FormSelectionToolbar({ editor, onComment }: Props) {
       >
         Comment
       </button>
+      {agentEnabled && onAgent ? (
+        <button
+          type="button"
+          className="joc-sel-btn joc-sel-btn-wide"
+          title="Ask the agent"
+          onClick={onAgent}
+        >
+          Agent
+        </button>
+      ) : null}
     </div>
   )
 }

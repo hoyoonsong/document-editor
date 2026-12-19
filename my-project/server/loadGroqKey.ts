@@ -49,7 +49,7 @@ export function loadGroqAutofillModel(
     fromLocal.GROQ_AUTOFILL_MODEL ??
     fromVite.GROQ_AUTOFILL_MODEL ??
     process.env.GROQ_AUTOFILL_MODEL ??
-    'llama-3.3-70b-versatile'
+    'openai/gpt-oss-120b'
   )
 }
 

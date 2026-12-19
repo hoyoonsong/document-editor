@@ -1,437 +1,554 @@
-import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
-import {
-  DocxEditor,
-  createEmptyDocument,
-  type Comment,
-  type Document,
-  type Paragraph,
-} from "@eigenpal/docx-js-editor";
-import "@eigenpal/docx-js-editor/styles.css";
+import { Link, useSearchParams } from "react-router-dom";
+import { CitationStory } from "../components/home/CitationStory";
+import { ExtensionStory } from "../components/home/ExtensionStory";
+import { HeroPanda } from "../components/home/HeroPanda";
+import { SchoolControlStory } from "../components/home/SchoolControlStory";
+import { SchoolsOnboardPreview } from "../components/home/SchoolsOnboardPreview";
+import { SyncStory } from "../components/home/SyncStory";
 import { useAuth } from "../auth/AuthProvider";
+import { adminConsoleHref, isDocsHost, isEdHost } from "../lib/padderHosts";
+import { isPlatformAdmin } from "../lib/platformAdmin";
+import "./home.css";
 
-type DemoContent = Paragraph["content"][number];
+type ProductTab = "extension" | "editor" | "schools";
 
-function demoRun(
-  text: string,
-  formatting: Record<string, unknown> = {},
-): DemoContent {
-  return {
-    type: "run",
-    content: [{ type: "text", text }],
-    formatting: {
-      fontSize: 22,
-      fontSizeCs: 22,
-      fontFamily: {
-        ascii: "Arial",
-        hAnsi: "Arial",
-      },
-      ...formatting,
-    },
-  } as DemoContent;
+/** Override with VITE_CHROME_EXTENSION_URL when the listing is live. */
+const CHROME_STORE_URL =
+  import.meta.env.VITE_CHROME_EXTENSION_URL ??
+  "https://chromewebstore.google.com/";
+
+const ROTATING_PHRASES = [
+  "college applications",
+  "online forms",
+  "scholarship essays",
+  "Common App",
+  "club applications",
+] as const;
+
+const ROTATE_MS = 2800;
+const SCHOOL_SETUP_HREF = "/schools/setup";
+
+function prefersReducedMotion() {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 }
 
-function demoParagraph(
-  text: string,
-  options: { styleId?: string; bold?: boolean; fontSize?: number } = {},
-): Paragraph {
-  return {
-    type: "paragraph",
-    content: [
-      {
-        type: "run",
-        content: [{ type: "text", text }],
-        formatting: {
-          bold: options.bold,
-          boldCs: options.bold,
-          fontSize: options.fontSize ?? 22,
-          fontSizeCs: options.fontSize ?? 22,
-          fontFamily: {
-            ascii: "Arial",
-            hAnsi: "Arial",
-          },
-        },
-      },
-    ],
-    formatting: {
-      styleId: options.styleId,
-      lineSpacing: 276,
-    },
-  };
+function parseProductParam(value: string | null): ProductTab | null {
+  if (value === "extension") return "extension";
+  if (value === "editor" || value === "document") return "editor";
+  if (value === "schools" || value === "school" || value === "ed") {
+    return "schools";
+  }
+  return null;
 }
 
-function demoComment(id: number, text: string, author: string): Comment {
-  return {
-    id,
-    author,
-    initials: author
-      .split(/\s+/)
-      .map((part) => part[0])
-      .join("")
-      .slice(0, 2)
-      .toUpperCase(),
-    date: new Date().toISOString(),
-    content: [demoParagraph(text)],
-  };
+function initialProductTab(searchProduct: string | null): ProductTab {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (isEdHost(host)) return "schools";
+    if (isDocsHost(host)) return "editor";
+  }
+  return parseProductParam(searchProduct) ?? "extension";
 }
 
-function createHomeDemoDocument(): Document {
-  const doc = createEmptyDocument();
-  doc.package.document.content = [
-    demoParagraph("AI in Writing Done Right", {
-      styleId: "Heading1",
-      bold: true,
-      fontSize: 40,
-    }),
-    {
-      type: "paragraph",
-      content: [
-        demoRun("This is the same document editor experience "),
-        demoRun("students, writers, and teachers", {
-          bold: true,
-          boldCs: true,
-        }),
-        demoRun(
-          " use in the product. Try typing, formatting, commenting, and editing here.",
-        ),
-      ],
-      formatting: { lineSpacing: 276 },
-    },
-    demoParagraph("Peace of mind for classrooms", {
-      styleId: "Heading2",
-      bold: true,
-      fontSize: 30,
-    }),
-    {
-      type: "paragraph",
-      content: [
-        demoRun("Give students powerful AI support while giving teachers "),
-        { type: "commentRangeStart", id: 1 },
-        demoRun("visibility into process"),
-        { type: "commentRangeEnd", id: 1 },
-        demoRun(", authorship signals, revision, and pasted content."),
-      ],
-      formatting: { lineSpacing: 276 },
-    },
-    {
-      type: "paragraph",
-      content: [
-        demoRun("Generic AI shortcuts", {
-          strike: true,
-        }),
-        demoRun(
-          " become guided revision, teacher context, and writing that still sounds like the student.",
-        ),
-      ],
-      formatting: { lineSpacing: 276 },
-    },
-    {
-      type: "paragraph",
-      content: [
-        demoRun("AI tutor note: "),
-        { type: "commentRangeStart", id: 2 },
-        demoRun("strengthen the claim with one concrete example", {
-          underline: { style: "single", color: null },
-        }),
-        { type: "commentRangeEnd", id: 2 },
-        demoRun(" before turning it in."),
-      ],
-      formatting: { lineSpacing: 276 },
-    },
-    demoParagraph(
-      "Demo note: your edits here are local only and reset when the page refreshes.",
-    ),
-  ];
-  doc.package.document.comments = [
-    demoComment(
-      1,
-      "This is the kind of process visibility teachers need without blocking students from using helpful AI.",
-      "Ms. Rivera",
-    ),
-    demoComment(
-      2,
-      "Great place for the writing tutor to coach revision instead of writing the paragraph for the student.",
-      "Writing Tutor",
-    ),
-  ];
-  return doc;
+function ChromeWebStoreIcon() {
+  return (
+    <svg viewBox="0 0 48 48" width="20" height="20" aria-hidden>
+      <circle cx="24" cy="24" r="20" fill="#fff" />
+      <path
+        fill="#EA4335"
+        d="M24 4a20 20 0 0 0-17.32 10l8.66 15A10 10 0 0 1 24 14h17.32A20 20 0 0 0 24 4Z"
+      />
+      <path
+        fill="#FBBC04"
+        d="M6.68 14A20 20 0 0 0 24 44a20 20 0 0 0 15.32-7.2l-8.66-15A10 10 0 0 1 14 29Z"
+      />
+      <path
+        fill="#34A853"
+        d="M39.32 36.8A20 20 0 0 0 41.32 14H24a10 10 0 0 1 8.66 15Z"
+      />
+      <circle cx="24" cy="24" r="8" fill="#fff" />
+      <circle cx="24" cy="24" r="6" fill="#4285F4" />
+    </svg>
+  );
 }
 
-export function HomePage() {
-  const { user, profile } = useAuth();
-  const ctaHref = user ? "/dashboard" : "/login";
-  const ctaLabel = user ? "Open dashboard" : "Start writing";
-  const [demoDocument, setDemoDocument] = useState<Document | null>(null);
+function RotatingSlogan() {
+  const [index, setIndex] = useState(0);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDemoDocument(createHomeDemoDocument());
-    }, 0);
-    return () => window.clearTimeout(timer);
+    if (prefersReducedMotion()) return;
+    const id = window.setInterval(() => {
+      setIndex((prev) => (prev + 1) % ROTATING_PHRASES.length);
+    }, ROTATE_MS);
+    return () => window.clearInterval(id);
   }, []);
 
   return (
-    <main className="home-page">
-      <header className="home-nav">
-        <Link
-          to="/"
-          className="home-brand"
-          aria-label="Padder home"
-        >
-          <img src="/logo.png" alt="" className="home-brand__logo" />
-          <span>Padder</span>
-        </Link>
-        <nav className="home-nav__links" aria-label="Homepage navigation">
-          <a href="#features">Features</a>
-          <a href="#demo">Demo</a>
-          <a href="#agents">AI agents</a>
-          <a href="#report">AI report</a>
-          {user ? (
-            <span className="home-nav__plan">
-              Plan: {profile?.subscription_tier ?? "free"}
-            </span>
-          ) : null}
-          <Link to={ctaHref} className="home-btn home-btn--ghost">
-            {ctaLabel}
-          </Link>
-        </nav>
-      </header>
+    <h1 className="home-hero__title">
+      <span className="home-hero__stem">A smarter way to write</span>
+      <span className="home-hero__wheel" aria-live="polite">
+        <span key={ROTATING_PHRASES[index]} className="home-hero__wheel-item">
+          {ROTATING_PHRASES[index]}
+        </span>
+      </span>
+    </h1>
+  );
+}
 
-      <section className="home-hero">
-        <div className="home-hero__copy">
-          <p className="home-eyebrow">Think Google Docs, but better</p>
-          <h1>AI + writing done right.</h1>
+function LiteracySection() {
+  return (
+    <section
+      id="literacy"
+      className="home-feature home-band home-band--literacy"
+    >
+      <div className="home-band__inner">
+        <div className="home-feature__copy">
+          <h2>
+            AI that works with students, <br />
+            <span className="home-hero__accent">not for them.</span>
+          </h2>
+        </div>
+        <div className="home-terms" aria-hidden>
+          <div className="home-terms__card">
+            <span className="home-terms__label">Classroom AI bans</span>
+            <p>No AI.</p>
+          </div>
+          <span className="home-terms__arrow" />
+          <div className="home-terms__card home-terms__card--padder">
+            <span className="home-terms__brand">
+              <img src="/logo.png" alt="" />
+              Padder
+            </span>
+            <p>AI on your terms.</p>
+          </div>
+          <span className="home-terms__arrow home-terms__arrow--accent" />
+          <div className="home-terms__card">
+            <span className="home-terms__label">Workplace expectations</span>
+            <p>Know AI.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function SchoolsReportSection() {
+  return (
+    <section
+      id="report"
+      className="home-feature home-band home-band--report home-band--report-peak"
+    >
+      <div className="home-band__inner">
+        <div className="home-feature__copy">
+          <h2>AI Report: down to the source</h2>
           <p className="home-hero__sub">
-            Programmers have Cursor. Writers have Padder.
+            Others predict AI authorship. We know where it came from.
           </p>
-          <div className="home-hero__actions">
-            <Link to={ctaHref} className="home-btn home-btn--primary">
-              {ctaLabel}
-            </Link>
-            <a href="#demo" className="home-btn home-btn--secondary">
-              Live demo
-            </a>
-          </div>
         </div>
-
         <div
-          className="home-paper-stage"
-          aria-label="Animated document preview"
+          className="home-report-card home-report-card--solo home-report-card--peak home-report-card--scan"
+          aria-hidden
         >
-          <div className="home-paper">
-            <div className="home-paper__toolbar" aria-hidden>
-              <span />
-              <span />
-              <span />
-            </div>
-            <p className="home-paper__old">
-              The document editor for the next generation
-            </p>
-            <p className="home-paper__new">
-              a document editor that thinks with you
-            </p>
-            <div className="home-paper__cursor" aria-hidden />
-            <div className="home-paper__note home-paper__note--agent">
-              Writing tutor: tighten the claim and keep your voice.
-            </div>
-            <div className="home-paper__note home-paper__note--report">
-              AI report: 3 external paste flags, 2 unclear citations.
-            </div>
+          <div className="home-report-card__top">
+            <span>AI report</span>
+            <b>Generated by Padder</b>
           </div>
-        </div>
-      </section>
-
-      <section id="features" className="home-section">
-        <div className="home-section__head">
-          <p className="home-eyebrow">Built for schools</p>
-          <h2>Peace of mind for classrooms.</h2>
-        </div>
-        <div className="home-feature-grid">
-          <article className="home-card">
-            <span className="home-card__icon">01</span>
-            <h3>Students get support</h3>
-            <p>
-              Writing help lives inside the <a href="#demo">document</a>, giving
-              students never before seen personalized support{" "}
-            </p>
-          </article>
-          <article className="home-card">
-            <span className="home-card__icon">02</span>
-
-            <h3>AI Report - Full Transparency</h3>
-
-            <p>
-              Each document contains an <a href="#report">AI Report</a> that
-              shows the complete story behind the work: pasted text, AI usage,
-              tutor help, and more.
-            </p>
-          </article>
-          <article className="home-card">
-            <span className="home-card__icon">03</span>
-            <h3>Schools get confidence</h3>
-            <p>
-              Schools can adopt AI writing tools without giving up trust,
-              process visibility, or a familiar classroom workflow.
-            </p>
-          </article>
-        </div>
-        <div className="home-school-cta">
-          <div>
-            <strong>
-              Looking to teach writing the right way in the age of AI?
-            </strong>
-            <span>
-              Let's talk about enterprise accounts, school accounts, and writing
-              policies that match your needs
-            </span>
-          </div>
-          <a
-            className="home-btn home-btn--primary"
-            href="mailto:hoyoon@stanford.edu?subject=Document%20Editor%20AI%20for%20schools"
-          >
-            Contact us
-          </a>
-        </div>
-      </section>
-
-      <section id="demo" className="home-section home-demo-section">
-        <div className="home-section__head">
-          <p className="home-eyebrow">Live demo</p>
-          <h2>The editor is the product.</h2>
-          <p className="home-section__copy">
-            Not reinventing the wheel, just making it better. Try it!
-          </p>
-        </div>
-        <div className="home-demo-frame">
-          <DocxEditor
-            document={demoDocument}
-            documentName="Live Demo Document"
-            author="Demo Writer"
-            showToolbar
-            showRuler
-            showOutline={false}
-            showOutlineButton={false}
-            showPrintButton={false}
-            initialZoom={0.72}
-            onSave={() => undefined}
-            className="home-demo-editor"
-            editorLeftPanelReservePx={190}
-            editorLeftPanel={
-              <aside className="home-demo-outline" aria-label="Demo outline">
-                <span className="home-demo-outline__eyebrow">Outline</span>
-                <a href="#demo">AI in Writing Done Right</a>
-                <a href="#demo">Peace of mind for classrooms</a>
-                <a href="#demo">Guided revision</a>
-              </aside>
-            }
-            renderLogo={() => (
-              <img src="/logo.png" alt="" className="home-demo-logo" />
-            )}
-            loadingIndicator={
-              <div className="home-demo-loading">Loading live demo...</div>
-            }
-          />
-        </div>
-      </section>
-
-      <section id="agents" className="home-section home-section--dark">
-        <div className="home-split">
-          <div>
-            <p className="home-eyebrow">Embedded AI agents</p>
-            <h2>No more AI Slop in Writing</h2>
-          </div>
-          <div className="home-agent-list">
-            <div>
-              <strong>Trained on your writing</strong>
-              <span>
-                All of your writing is used to train the AI to help you. The
-                more you write, the better the AI gets.
-              </span>
-            </div>
-            <div>
-              <strong>Research Agent</strong>
-              <span>
-                Finds most up to date sources, citations, and evidence to
-                support your writing. No hallucinations.
-              </span>
-            </div>
-            <div>
-              <strong>Document agent</strong>
-              <span>
-                Comments on paragraphs, proposes edits, and works with document
-                context.
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="report" className="home-section">
-        <div className="home-report-preview">
-          <div>
-            <p className="home-eyebrow">Turned in with the document</p>
-            <h2>AI Report</h2>
-            <p>
-              Because writing is done in the document, for the first time in
-              history, an AI Report can be 100% sure and shows the complete
-              story behind the work from pasted text to AI usage.
-            </p>
-            <Link to={ctaHref} className="home-btn home-btn--primary">
-              Try it now
-            </Link>
-          </div>
-          <div className="home-report-card" aria-hidden>
-            <div className="home-report-card__top">
-              <span>AI report</span>
-              <b>Live</b>
-            </div>
-            <div className="home-report-card__page">
-              <div className="home-report-essay">
-                <h3>Essay Draft: The Promise and Risk of AI in Schools</h3>
-                <p>
-                  Schools should treat AI as a writing tool, not a replacement
-                  for student thinking. When used well, AI can help students
-                  revise claims, organize evidence, and understand feedback.
-                </p>
-                <p>
-                  <span className="home-report-mark home-report-mark--paste">
-                    Artificial intelligence systems can generate fluent prose at
-                    scale, changing how learners draft, edit, and submit written
-                    work.
-                  </span>
-                </p>
-                <p>
-                  The student then revised the paragraph to connect the source
-                  to the class argument. The technology gives students support
-                  while still making the writing process visible.
-                  <span className="home-report-mark home-report-mark--ai">
-                    This balance matters because classrooms need both trust and
-                    room for experimentation.
-                  </span>
-                </p>
-                <p>
-                  <span className="home-report-mark home-report-mark--tutor">
-                    In a ninth grade English class, that could mean using AI to
-                    strengthen a topic sentence, then showing the teacher
-                    exactly where the support happened.
-                  </span>
-                </p>
-                <div className="home-report-legend">
-                  <span>
-                    <b className="is-paste" /> Pasted text
-                  </span>
-                  <span>
-                    <b className="is-ai" /> AI usage
-                  </span>
-                  <span>
-                    <b className="is-tutor" /> AI tutor help
-                  </span>
-                </div>
+          <div className="home-report-card__page">
+            <div className="home-report-scan" />
+            <div className="home-report-watermark">Watermark found</div>
+            <div className="home-report-essay">
+              <h3>Essay Draft: The Promise and Risk of AI in Schools</h3>
+              <p>
+                Schools should treat AI as a writing tool, not a replacement for
+                student thinking. When used well, AI can help students revise
+                claims, organize evidence, and understand feedback.
+              </p>
+              <p>
+                <span className="home-report-mark home-report-mark--paste">
+                  Artificial intelligence systems can generate fluent prose at
+                  scale, changing how learners draft, edit, and submit written
+                  work.
+                </span>
+                <span className="home-report-source">
+                  Pasted from en.wikipedia.org
+                </span>
+              </p>
+              <p>
+                The student then revised the paragraph to connect the source to
+                the class argument. The technology gives students support while
+                still making the writing process visible.
+                <span className="home-report-mark home-report-mark--ai home-report-mark--watermark">
+                  This balance matters because classrooms need both trust and
+                  room for experimentation.
+                </span>
+              </p>
+              <p>
+                <span className="home-report-mark home-report-mark--tutor">
+                  In a ninth grade English class, that could mean using AI to
+                  strengthen a topic sentence, then showing the teacher exactly
+                  where the support happened.
+                </span>
+              </p>
+              <div className="home-report-legend">
+                <span>
+                  <b className="is-paste" /> Pasted text
+                </span>
+                <span>
+                  <b className="is-ai" /> AI usage
+                </span>
+                <span>
+                  <b className="is-tutor" /> AI tutor help
+                </span>
+                <span>
+                  <b className="is-watermark" /> Watermark
+                </span>
               </div>
             </div>
           </div>
         </div>
-      </section>
+      </div>
+    </section>
+  );
+}
+
+export function HomePage() {
+  const { user, profile } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [product, setProduct] = useState<ProductTab>(() =>
+    initialProductTab(searchParams.get("product")),
+  );
+
+  const ctaHref = user ? "/dashboard" : "/login";
+  const ctaLabel = user ? "Open dashboard" : "Get Padder";
+  const schoolsHref =
+    profile?.organization_id && isPlatformAdmin(profile.role)
+      ? adminConsoleHref()
+      : profile?.organization_id
+        ? "/dashboard"
+        : SCHOOL_SETUP_HREF;
+  const schoolsCtaLabel =
+    profile?.organization_id && isPlatformAdmin(profile.role)
+      ? "Open school"
+      : profile?.organization_id
+        ? "Open dashboard"
+        : "Create school admin";
+
+  useEffect(() => {
+    const fromQuery = parseProductParam(searchParams.get("product"));
+    if (fromQuery) {
+      setProduct(fromQuery);
+      return;
+    }
+    const host = window.location.hostname;
+    if (isEdHost(host)) {
+      setProduct("schools");
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set("product", "schools");
+      setSearchParams(nextParams, { replace: true });
+      return;
+    }
+    if (isDocsHost(host)) {
+      setProduct("editor");
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set("product", "editor");
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  function selectProduct(next: ProductTab) {
+    setProduct(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("product", next);
+    setSearchParams(nextParams, { replace: true });
+  }
+
+  return (
+    <main className="home-page">
+      <header className="home-nav">
+        <div className="home-nav__start">
+          <Link to="/" className="home-brand" aria-label="Padder home">
+            <img src="/logo.png" alt="" />
+            <span>Padder</span>
+          </Link>
+          <div
+            className="home-product-tabs home-product-tabs--nav"
+            role="tablist"
+            aria-label="Padder products"
+          >
+            <button
+              type="button"
+              role="tab"
+              id="tab-extension"
+              aria-selected={product === "extension"}
+              aria-controls="panel-extension"
+              className={
+                product === "extension"
+                  ? "home-product-tab is-active"
+                  : "home-product-tab"
+              }
+              onClick={() => selectProduct("extension")}
+            >
+              Extension
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-editor"
+              aria-selected={product === "editor"}
+              aria-controls="panel-editor"
+              className={
+                product === "editor"
+                  ? "home-product-tab is-active"
+                  : "home-product-tab"
+              }
+              onClick={() => selectProduct("editor")}
+            >
+              Document editor
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-schools"
+              aria-selected={product === "schools"}
+              aria-controls="panel-schools"
+              className={
+                product === "schools"
+                  ? "home-product-tab is-active"
+                  : "home-product-tab"
+              }
+              onClick={() => selectProduct("schools")}
+            >
+              Schools
+            </button>
+          </div>
+        </div>
+        <nav className="home-nav__links" aria-label="Homepage">
+          <Link to="/pricing">Pricing</Link>
+          {product === "schools" ? (
+            schoolsHref.startsWith("http") ? (
+              <a
+                href={schoolsHref}
+                className="home-btn home-btn--primary"
+                style={{ color: "white" }}
+              >
+                {schoolsCtaLabel}
+              </a>
+            ) : (
+              <Link
+                to={schoolsHref}
+                className="home-btn home-btn--primary"
+                style={{ color: "white" }}
+              >
+                {schoolsCtaLabel}
+              </Link>
+            )
+          ) : (
+            <Link
+              to={ctaHref}
+              className="home-btn home-btn--primary"
+              style={{ color: "white" }}
+            >
+              {ctaLabel}
+            </Link>
+          )}
+        </nav>
+      </header>
+
+      {product === "extension" ? (
+        <section className="home-hero home-hero--mascot home-band home-band--hero">
+          <div className="home-band__inner">
+            <div className="home-hero__pair">
+              <HeroPanda />
+              <div className="home-hero__copy">
+                <RotatingSlogan />
+
+                <div className="home-hero__actions">
+                  <a
+                    className="home-btn home-btn--chrome"
+                    href={CHROME_STORE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <ChromeWebStoreIcon />
+                    Add to Chrome. It's free!
+                  </a>
+                  <a className="home-hero__see" href="#autofill">
+                    See how ↓
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : product === "editor" ? (
+        <section className="home-hero home-hero--mascot home-band home-band--docs-hero">
+          <div className="home-band__inner">
+            <div className="home-hero__pair home-hero__pair--copy-first">
+              <div className="home-hero__copy">
+                <h1 className="home-hero__title home-hero__title--static">
+                  Built for writers <br />
+                  <span className="home-hero__accent">in the AI world.</span>
+                </h1>
+
+                <div className="home-hero__actions">
+                  <Link to={ctaHref} className="home-btn home-btn--primary">
+                    {user ? ctaLabel : "Start writing"}
+                  </Link>
+                  <a className="home-hero__see" href="#cite">
+                    See how ↓
+                  </a>
+                </div>
+              </div>
+              <HeroPanda src="/padder-editor.mp4" />
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section className="home-hero home-hero--mascot home-band home-band--ed-hero">
+          <div className="home-band__inner">
+            <div className="home-hero__pair">
+              <HeroPanda src="/padder-schools.mp4" />
+              <div className="home-hero__copy">
+                <h1 className="home-hero__title home-hero__title--static">
+                  Keep teaching your way. <br />
+                  <span className="home-hero__accent">
+                    We&apos;ll handle the AI.
+                  </span>
+                </h1>
+
+                <div className="home-hero__actions">
+                  {schoolsHref.startsWith("http") ? (
+                    <a
+                      href={schoolsHref}
+                      className="home-btn home-btn--primary"
+                    >
+                      {profile?.organization_id
+                        ? schoolsCtaLabel
+                        : "Padder for Schools"}
+                    </a>
+                  ) : (
+                    <Link
+                      to={schoolsHref}
+                      className="home-btn home-btn--primary"
+                    >
+                      {profile?.organization_id
+                        ? schoolsCtaLabel
+                        : "Padder for Schools"}
+                    </Link>
+                  )}
+                  <a className="home-hero__see" href="#literacy">
+                    See how ↓
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {product === "extension" ? (
+        <div
+          id="panel-extension"
+          role="tabpanel"
+          aria-labelledby="tab-extension"
+          className="home-features"
+        >
+          <section
+            id="autofill"
+            className="home-feature home-band home-band--autofill"
+          >
+            <div className="home-band__inner">
+              <div className="home-feature__copy">
+                <h2>Fill the form in one click</h2>
+                <p>We remember your form answers and fill them in for you.</p>
+              </div>
+              <ExtensionStory clip="autofill" />
+            </div>
+          </section>
+
+          <section
+            id="editor-demo"
+            className="home-feature home-band home-band--editor"
+          >
+            <div className="home-band__inner">
+              <div className="home-feature__copy">
+                <h2>Why paste into a separate doc?</h2>
+                <p>Draft, comment, share, and rewrite — on the form.</p>
+              </div>
+              <ExtensionStory clip="editor" />
+            </div>
+          </section>
+
+          <section id="sync" className="home-feature home-band home-band--sync">
+            <div className="home-band__inner">
+              <div className="home-feature__copy">
+                <h2>Forms sync with your document</h2>
+                <p>Edit in the document. The form answer updates with it.</p>
+              </div>
+              <SyncStory />
+            </div>
+          </section>
+        </div>
+      ) : product === "editor" ? (
+        <div
+          id="panel-editor"
+          role="tabpanel"
+          aria-labelledby="tab-editor"
+          className="home-features"
+        >
+          <section id="cite" className="home-feature home-band home-band--cite">
+            <div className="home-band__inner">
+              <div className="home-feature__copy">
+                <h2>Your favorite editor, upgraded</h2>
+                <p>More than ChatGPT or Claude. For less $.</p>
+              </div>
+              <CitationStory />
+            </div>
+          </section>
+        </div>
+      ) : (
+        <div
+          id="panel-schools"
+          role="tabpanel"
+          aria-labelledby="tab-schools"
+          className="home-features"
+        >
+          <LiteracySection />
+
+          <section
+            id="school-control"
+            className="home-feature home-band home-band--schools"
+          >
+            <div className="home-band__inner">
+              <div className="home-feature__copy">
+                <h2>Set the rules</h2>
+                <p>If students break them, our AI report system knows!</p>
+              </div>
+              <SchoolControlStory />
+            </div>
+          </section>
+
+          <SchoolsReportSection />
+
+          <section
+            id="school-start"
+            className="home-feature home-band home-band--school-start"
+          >
+            <div className="home-band__inner">
+              <div className="home-feature__copy">
+                <h2>Get started</h2>
+                <p>All this for just $1.99 per student/year.</p>
+                <br />
+                <SchoolsOnboardPreview setupHref={SCHOOL_SETUP_HREF} />
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
 
       <footer className="home-footer">
         <div>
@@ -439,16 +556,32 @@ export function HomePage() {
             <img src="/logo.png" alt="" />
             <span>Padder</span>
           </Link>
-          <p>
-            Cursor for writing: an AI document editor for students, teachers,
-            schools, and anyone who wants better writing without AI slop.
-          </p>
+          <p>Writing with AI, not by AI.</p>
         </div>
-        <nav className="home-footer__links" aria-label="Footer navigation">
-          <a href="#features">About</a>
-          <a href="#features">Schools</a>
-          <a href="#demo">Live demo</a>
-          <a href="#report">AI report</a>
+        <nav className="home-footer__links" aria-label="Footer">
+          <button
+            type="button"
+            className="home-footer__link"
+            onClick={() => selectProduct("extension")}
+          >
+            Extension
+          </button>
+          <button
+            type="button"
+            className="home-footer__link"
+            onClick={() => selectProduct("editor")}
+          >
+            Document editor
+          </button>
+          <button
+            type="button"
+            className="home-footer__link"
+            onClick={() => selectProduct("schools")}
+          >
+            Schools
+          </button>
+          <Link to="/pricing">Pricing</Link>
+          <Link to="/organizations">Organizations</Link>
           <a href="mailto:hoyoon@stanford.edu">Contact</a>
           <Link to="/login">Sign in</Link>
         </nav>

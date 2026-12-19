@@ -1,0 +1,159 @@
+.school-setup {
+  min-height: 100vh;
+  background: #f6f7f9;
+  color: #0b1020;
+  font-family: Outfit, Roboto, "Segoe UI", system-ui, sans-serif;
+}
+
+.school-setup__hero {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 48px 24px 8px;
+  text-align: center;
+}
+
+.school-setup__hero h1 {
+  margin: 0;
+  font-family: Outfit, Roboto, "Segoe UI", system-ui, sans-serif;
+  font-size: clamp(32px, 5vw, 44px);
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  color: #0b1020;
+}
+
+.school-setup__hero p {
+  margin: 12px 0 0;
+  color: #5c6370;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.school-setup .schools-onboard__steps {
+  margin-top: 24px;
+}
+
+.school-setup__panel {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 8px 24px 72px;
+}
+
+.school-setup__saved {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.school-setup__saved li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f6f7f9;
+  color: #0b1020;
+  font-size: 14px;
+}
+
+.school-setup__saved em {
+  font-style: normal;
+  color: #0050f8;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.school-setup__error {
+  margin: 16px 0 0;
+  color: #c5221f;
+  font-size: 14px;
+}
+
+.school-setup__note {
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(0, 80, 248, 0.08);
+  color: #0b1020;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.school-setup__loading {
+  margin: 0;
+  padding: 72px 24px;
+  text-align: center;
+  color: #5c6370;
+}
+
+.school-roster {
+  padding-top: 28px;
+}
+
+.school-roster__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px;
+}
+
+.school-roster__col h2 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #0b1020;
+}
+
+.school-roster__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.school-roster__list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f6f7f9;
+}
+
+.school-roster__email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: #0b1020;
+}
+
+.school-roster__status {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0050f8;
+}
+
+.school-roster__empty {
+  margin: 0;
+  padding: 10px 0;
+  color: #5c6370;
+  font-size: 14px;
+}
+
+.school-roster__count {
+  margin: 12px 0 0;
+  color: #5c6370;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .school-roster__grid {
+    grid-template-columns: 1fr;
+  }
+}

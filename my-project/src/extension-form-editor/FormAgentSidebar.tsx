@@ -31,6 +31,11 @@ import {
 import { AgentSessionTabs } from '../components/AgentSessionTabs'
 import { AgentSessionHistory } from '../components/AgentSessionHistory'
 import { executeFormAgentTool } from './formAgentTools'
+import {
+  formatAttachmentLabel,
+  formatMessageWithAttachments,
+  parseAttachmentsFromStoredContent,
+} from '../lib/attachmentLabel'
 
 function sessionsWithEphemeral(
   rows: StoredAgentMessage[],
@@ -84,6 +89,8 @@ type Props = {
   onRequestSignIn: () => void
   sendBg: <T = unknown>(msg: Record<string, unknown>) => Promise<T>
   profileFacts?: string
+  selectionQuote?: string | null
+  onSelectionQuoteClear?: () => void
 }
 
 const SUGGESTIONS = [
@@ -290,6 +297,8 @@ export function FormAgentSidebar({
   onRequestSignIn,
   sendBg,
   profileFacts = '',
+  selectionQuote = null,
+  onSelectionQuoteClear,
 }: Props) {
   const [input, setInput] = useState('')
   const [conversationLog, setConversationLog] = useState<AgentMessage[]>([])
@@ -320,6 +329,8 @@ export function FormAgentSidebar({
   workspaceTabIdRef.current = workspaceTabId
   const profileFactsRef = useRef(profileFacts)
   profileFactsRef.current = profileFacts
+  const selectionQuoteRef = useRef(selectionQuote)
+  selectionQuoteRef.current = selectionQuote
   const onEditsAppliedRef = useRef(onEditsApplied)
   onEditsAppliedRef.current = onEditsApplied
   const chatRef = useRef<{
@@ -425,6 +436,8 @@ export function FormAgentSidebar({
       window.setTimeout(() => setHint(null), 4000)
     },
     onToolCall: ({ toolCall }) => {
+      // Server-executed tools (e.g. fetch_url) already have results in the stream.
+      if (toolCall.toolName === 'fetch_url') return
       const result = executeFormAgentTool(
         editorRef.current,
         toolCall.toolName,
@@ -649,17 +662,24 @@ export function FormAgentSidebar({
   const sendMessage = useCallback(
     (overrideText?: string) => {
       const text = (overrideText ?? input).trim()
-      if (!text || isLoading) return
+      const quote = selectionQuoteRef.current?.trim() ?? ''
+      if ((!text && !quote) || isLoading) return
 
       if (!signedIn) {
         onRequestSignIn()
         return
       }
 
+      const fullText = quote
+        ? formatMessageWithAttachments(text, [
+            { label: formatAttachmentLabel(quote), text: quote },
+          ])
+        : text
+
       const userMsg: AgentMessage = {
         id: crypto.randomUUID(),
         role: 'user',
-        text,
+        text: fullText,
         status: 'done',
       }
       persistedIdsRef.current.add(userMsg.id)
@@ -674,7 +694,7 @@ export function FormAgentSidebar({
           user_id: uid,
           session_id: sessionIdRef.current,
           role: 'user',
-          content: text,
+          content: fullText,
           tool_calls: null,
           model: null,
           workspace_tab_id: workspaceTabIdRef.current || 'form-copilot',
@@ -686,7 +706,7 @@ export function FormAgentSidebar({
         setAllSessions((prev) =>
           prev.map((s) =>
             s.sessionId === sessionIdRef.current
-              ? { ...s, title: text.slice(0, 48), updatedAt: new Date().toISOString() }
+              ? { ...s, title: (text || quote).slice(0, 48), updatedAt: new Date().toISOString() }
               : s,
           ),
         )
@@ -696,7 +716,7 @@ export function FormAgentSidebar({
           documentId: docId,
           sessionId: sessionIdRef.current,
           role: 'user',
-          content: text,
+          content: fullText,
           workspaceTabId: workspaceTabIdRef.current || 'form-copilot',
           countTowardQuota: false,
         })
@@ -704,7 +724,7 @@ export function FormAgentSidebar({
         setAllSessions((prev) =>
           prev.map((s) =>
             s.sessionId === sessionIdRef.current
-              ? { ...s, title: text.slice(0, 48), updatedAt: new Date().toISOString() }
+              ? { ...s, title: (text || quote).slice(0, 48), updatedAt: new Date().toISOString() }
               : s,
           ),
         )
@@ -713,11 +733,12 @@ export function FormAgentSidebar({
       void chat.sendMessage({
         id: userMsg.id,
         role: 'user',
-        parts: [{ type: 'text', text }],
+        parts: [{ type: 'text', text: fullText }],
       })
       if (!overrideText) setInput('')
+      if (quote) onSelectionQuoteClear?.()
     },
-    [chat, input, isLoading, signedIn, userId, onRequestSignIn, sendBg, syncAllSessions],
+    [chat, input, isLoading, signedIn, userId, onRequestSignIn, onSelectionQuoteClear, sendBg, syncAllSessions],
   )
 
   const onComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -792,9 +813,17 @@ export function FormAgentSidebar({
         ) : (
           displayMessages.map((m) => {
             if (m.role === 'user') {
+              const parsed = parseAttachmentsFromStoredContent(m.text)
               return (
                 <div key={m.id} className="joc-agent-msg joc-agent-msg--user">
-                  <div className="joc-agent-msg__text">{m.text}</div>
+                  {parsed.attachments.map((a) => (
+                    <span key={a.label + a.text.slice(0, 12)} className="joc-agent-quote">
+                      {a.label}
+                    </span>
+                  ))}
+                  {parsed.message ? (
+                    <div className="joc-agent-msg__text">{parsed.message}</div>
+                  ) : null}
                 </div>
               )
             }
@@ -821,6 +850,19 @@ export function FormAgentSidebar({
       </div>
 
       <div className="joc-agent-sidebar__composer">
+        {selectionQuote ? (
+          <div className="joc-agent-quote-row">
+            <span className="joc-agent-quote">{formatAttachmentLabel(selectionQuote)}</span>
+            <button
+              type="button"
+              className="joc-agent-quote__remove"
+              aria-label="Remove selection"
+              onClick={() => onSelectionQuoteClear?.()}
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
         <textarea
           className="joc-agent-input"
           value={input}
@@ -833,7 +875,12 @@ export function FormAgentSidebar({
         <button
           type="button"
           className="joc-btn primary joc-btn-sm"
-          disabled={isLoading || !signedIn || !agentAllowed || !input.trim()}
+          disabled={
+            isLoading ||
+            !signedIn ||
+            !agentAllowed ||
+            (!input.trim() && !selectionQuote?.trim())
+          }
           onClick={() => sendMessage()}
         >
           Send
