@@ -17,7 +17,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "description": "Make every website your document editor. AI-powered tools to write, autofill, and reuse your work.",
+  "description": "Make every website your document editor. Write, autofill, and reuse your work — powered by AI",
   "permissions": ["storage", "tabs", "scripting", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": {
