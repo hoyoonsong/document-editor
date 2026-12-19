@@ -17,7 +17,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "description": "A smarter document editor that goes wherever you write. From online applications to everyday assignments.",
+  "description": "Make every website your document editor. AI-powered tools to write, autofill, and reuse your work.",
   "permissions": ["storage", "tabs", "scripting", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": {
