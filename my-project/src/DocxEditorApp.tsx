@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   DocxEditor,
@@ -311,7 +312,7 @@ function textBlocksFromEditor(editor: DocxEditorRef | null): OutlineBlock[] {
   const view = editor?.getEditorRef()?.getView();
   if (!view) return [];
   const blocks: OutlineBlock[] = [];
-  view.state.doc.descendants((node, pos) => {
+  view.state.doc.descendants((node: ProseMirrorNode, pos: number) => {
     if (!node.isTextblock) return true;
     blocks.push({
       pos,
