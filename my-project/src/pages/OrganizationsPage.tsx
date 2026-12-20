@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { adminConsoleHref } from "../lib/padderHosts";
@@ -24,14 +23,6 @@ export function OrganizationsPage() {
       : profile?.organization_id
         ? "Open dashboard"
         : "Set up a school";
-
-  useEffect(() => {
-    const previous = document.title;
-    document.title = "Organizations · Padder";
-    return () => {
-      document.title = previous;
-    };
-  }, []);
 
   return (
     <main className="home-page pricing-page">
@@ -125,7 +116,8 @@ export function OrganizationsPage() {
         <nav className="home-footer__links" aria-label="Footer">
           <Link to="/pricing">Pricing</Link>
           <Link to="/organizations">Organizations</Link>
-          <a href={CONTACT_HREF}>Contact</a>
+          <Link to="/privacy">Privacy</Link>
+          <Link to="/support">Support</Link>
           <Link to="/login">Sign in</Link>
         </nav>
       </footer>

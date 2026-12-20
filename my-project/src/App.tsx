@@ -18,7 +18,10 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { SchoolSetupPage } from "./pages/SchoolSetupPage";
 import { PricingPage } from "./pages/PricingPage";
 import { OrganizationsPage } from "./pages/OrganizationsPage";
+import { PrivacyPage } from "./pages/PrivacyPage";
+import { SupportPage } from "./pages/SupportPage";
 import { ShareLinkPage } from "./pages/ShareLinkPage";
+import { SeoHead } from "./seo/SeoHead";
 
 function adminHostActive() {
   return typeof window !== "undefined" && isAdminHost(window.location.hostname);
@@ -29,6 +32,7 @@ function App() {
 
   return (
     <BrowserRouter>
+      <SeoHead />
       <AuthProvider>
         <Routes>
           {onAdminHost ? (
@@ -65,6 +69,8 @@ function App() {
               <Route path="/" element={<HomePage />} />
               <Route path="/pricing" element={<PricingPage />} />
               <Route path="/organizations" element={<OrganizationsPage />} />
+              <Route path="/privacy" element={<PrivacyPage />} />
+              <Route path="/support" element={<SupportPage />} />
               <Route path="/dashboard" element={<LanderPage />} />
               <Route
                 path="/dashboard/trash"

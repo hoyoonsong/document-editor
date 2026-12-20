@@ -1,0 +1,82 @@
+.support-page {
+  background: #fff;
+}
+
+.support-doc {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 48px 24px 32px;
+  color: #0b1020;
+}
+
+.support-kicker {
+  margin: 0 0 10px;
+  color: #0050f8;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.support-doc h1 {
+  margin: 0;
+  font-size: clamp(36px, 5vw, 52px);
+  letter-spacing: -0.05em;
+  line-height: 1.05;
+}
+
+.support-lead {
+  margin: 16px 0 28px;
+  color: #5c6370;
+  font-size: 17px;
+  line-height: 1.55;
+}
+
+.support-card {
+  margin: 0 0 16px;
+  padding: 20px 22px;
+  border: 1px solid #ececef;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.support-card h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+
+.support-card p {
+  margin: 0;
+  color: #3c4250;
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.support-email {
+  color: #0050f8;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  text-decoration: none;
+}
+
+.support-email:hover {
+  text-decoration: underline;
+}
+
+.support-form-btn {
+  display: inline-flex;
+  margin-top: 16px;
+  color: white;
+}
+
+@media (max-width: 720px) {
+  .support-doc {
+    padding: 32px 18px 24px;
+  }
+
+  .support-email {
+    font-size: 18px;
+  }
+}

@@ -18,8 +18,6 @@ import {
 import "./home.css";
 import "./pricing.css";
 
-const CONTACT_HREF = "mailto:hoyoon@stanford.edu";
-
 const COMPARE_ROWS: {
   feature: string;
   values: [string, string, string, string];
@@ -60,14 +58,6 @@ export function PricingPage() {
 
   const tier = profile?.subscription_tier ?? "free";
   const billed = hasStripeSubscription(profile?.stripe_subscription_id);
-
-  useEffect(() => {
-    const previous = document.title;
-    document.title = "Pricing · Padder";
-    return () => {
-      document.title = previous;
-    };
-  }, []);
 
   useEffect(() => {
     if (loading || !user) return;
@@ -427,7 +417,8 @@ export function PricingPage() {
           <Link to="/?product=schools">Schools</Link>
           <Link to="/pricing">Pricing</Link>
           <Link to="/organizations">Organizations</Link>
-          <a href={CONTACT_HREF}>Contact</a>
+          <Link to="/privacy">Privacy</Link>
+          <Link to="/support">Support</Link>
           <Link to="/login">Sign in</Link>
         </nav>
       </footer>

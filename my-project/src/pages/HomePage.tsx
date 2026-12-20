@@ -582,7 +582,8 @@ export function HomePage() {
           </button>
           <Link to="/pricing">Pricing</Link>
           <Link to="/organizations">Organizations</Link>
-          <a href="mailto:hoyoon@stanford.edu">Contact</a>
+          <Link to="/privacy">Privacy</Link>
+          <Link to="/support">Support</Link>
           <Link to="/login">Sign in</Link>
         </nav>
       </footer>

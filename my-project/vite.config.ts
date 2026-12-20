@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { seoHtmlPlugin } from './vite.seoPlugin'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -69,7 +70,7 @@ export default defineConfig(async ({ command }) => {
       port: 5176,
       strictPort: false,
     },
-    plugins: [react(), ...devPlugins],
+    plugins: [react(), seoHtmlPlugin(), ...devPlugins],
     /**
      * Linked `file:../docx-editor-main/packages/react` can resolve a second React (monorepo / bun).
      * Radix then hits `useMemo` on null — force one copy from this app.

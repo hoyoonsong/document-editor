@@ -1,0 +1,204 @@
+# Padder — https://www.padder.ai
+# Public marketing pages are open to search engines and AI answer engines.
+# Signed-in app, share links, and admin routes stay out of the index.
+
+User-agent: *
+Allow: /
+Allow: /pricing
+Allow: /organizations
+Allow: /privacy
+Allow: /support
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /sitemap.xml
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: Googlebot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: GPTBot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: anthropic-ai
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: Perplexity-User
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: Applebot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: Amazonbot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: meta-externalagent
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+User-agent: DuckAssistBot
+Allow: /
+Disallow: /dashboard
+Disallow: /document
+Disallow: /settings
+Disallow: /admin
+Disallow: /superadmin
+Disallow: /login
+Disallow: /schools
+Disallow: /d/
+Disallow: /api/
+
+Sitemap: https://www.padder.ai/sitemap.xml

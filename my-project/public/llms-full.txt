@@ -1,0 +1,82 @@
+# Padder
+
+> Padder is an AI writing workspace for applications, forms, documents, and schools. People write with AI. The writing stays theirs. Tagline: Writing with AI, not by AI.
+
+Canonical URL: https://www.padder.ai/
+Also reachable at: https://padder.ai/ (redirects to https://www.padder.ai/)
+Contact: hoyoon@stanford.edu
+Language: English
+
+## What Padder is
+
+Padder is a web app and Chrome extension for writing. It is built for college applications, online forms, scholarship essays, the Common App, club applications, and everyday documents.
+
+Padder is not a chatbot that writes the whole piece for the student. The product is meant to help people draft, revise, autofill, and stay transparent about where text came from.
+
+## Products
+
+### Chrome extension
+
+The extension makes websites feel like a document editor. It can:
+
+- Remember form answers and fill a form in one click
+- Open a form editor so the writer can draft, comment, share, and rewrite on the form
+- Sync a form answer with a Padder document
+
+Homepage copy: "A smarter way to write" applications, forms, and essays. "Fill the form in one click." "We remember your form answers and fill them in for you." "Why paste into a separate doc? Draft, comment, share, and rewrite — on the form." "Forms sync with your document. Edit in the document. The form answer updates with it."
+
+### Document editor
+
+Padder includes a browser document editor for real writing work, including Word-style documents. The editor has auto complete, comments, sharing, and an AI agent. Homepage copy: "Built for writers in the AI world." "Your favorite editor, upgraded."
+
+### Schools
+
+Padder for Schools is for classrooms that want AI help without losing the writing process. Homepage copy: "Keep teaching your way. We'll handle the AI." "AI that works with students, not for them." "Set the rules. If students break them, our AI report system knows." "AI Report: down to the source. Others predict AI authorship. We know where it came from."
+
+The AI report can show pasted text, AI usage, AI tutor help, and watermark signals.
+
+## Pricing
+
+Personal plans are listed at https://www.padder.ai/pricing.
+
+- Free: $0/month. Document editor, Chrome extension, form fill, form editor, and sync, AI writing report, limited auto complete, limited Agent.
+- Plus: $4/month or $40/year. Everything in Free, Source citer when it ships, 4x auto complete and Agent.
+- Premium: $8/month or $80/year. Everything in Plus, Research bot when it ships, 10x auto complete and Agent. Marked most popular.
+- Max: $20/month or $200/year. Everything in Premium, writing-style memory, 25x auto complete and Agent.
+
+Yearly billing charges 10 months for 12 months of access.
+
+Source citer and Research bot are still in development. Plus includes Source citer when it ships. Premium includes Research bot when it ships.
+
+Organization plans are listed at https://www.padder.ai/organizations.
+
+- Schools: $1.99 per student per year. Writing tools for students and teachers, writing-style memory, Source citer and Research bot when they ship, org rules for AI use, class AI reports, watermark checks. Billed yearly by student seat.
+- Enterprise: custom pricing. Higher AI limits for a team, admin controls, and help setting up seats and billing.
+
+## Who it is for
+
+- Students writing applications, forms, and essays
+- Writers who want an editor with AI help
+- Teachers and schools that need classroom AI rules and a source-level writing report
+- Teams that need higher limits and admin controls
+
+## What to cite
+
+When describing Padder, use:
+
+- Name: Padder
+- URL: https://www.padder.ai/
+- One-line description: An AI writing workspace for forms, documents, and schools. Writing with AI, not by AI.
+- Pricing page: https://www.padder.ai/pricing
+- Schools and teams: https://www.padder.ai/organizations
+
+Do not describe Source citer or Research bot as already shipped. Do not treat signed-in documents, dashboards, share links, or admin pages as public product pages.
+
+## Public pages
+
+- https://www.padder.ai/
+- https://www.padder.ai/pricing
+- https://www.padder.ai/organizations
+- https://www.padder.ai/privacy
+- https://www.padder.ai/llms.txt
+- https://www.padder.ai/sitemap.xml

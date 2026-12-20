@@ -1,0 +1,20 @@
+# Padder
+
+> Padder is an AI writing workspace for students, writers, and schools. It fills forms, edits real documents, and shows where AI help and pasted text came from. Tagline: Writing with AI, not by AI.
+
+Padder helps people write with AI without handing the writing over to AI. The Chrome extension remembers form answers and lets you draft on the form. The document editor is a Word-style workspace with auto complete and an agent. Schools get classroom AI rules and an AI writing report.
+
+Canonical site: https://www.padder.ai/
+Contact: hoyoon@stanford.edu
+
+## Pages
+
+- [Home](https://www.padder.ai/): Chrome extension, document editor, and schools
+- [Pricing](https://www.padder.ai/pricing): Free, Plus ($4/month), Premium ($8/month), Max ($20/month). Yearly billing is two months free.
+- [Organizations](https://www.padder.ai/organizations): Schools at $1.99 per student per year, plus custom enterprise plans
+- [Privacy](https://www.padder.ai/privacy): How Padder collects, uses, and shares information
+
+## Optional
+
+- [Full product brief](https://www.padder.ai/llms-full.txt): Longer facts for language models
+- [Sitemap](https://www.padder.ai/sitemap.xml)
